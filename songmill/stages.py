@@ -310,23 +310,41 @@ def cards(song: Song, *, force: bool = False) -> None:
     f = Frame.blank((W, H), color=pal["bg"])
     T = lambda size, color=FG, weight=400: TextStyle(family=fam, size=size, weight=weight, color=color, align="center")
     c = song.spec["card"]
-    G = dc.replace(GLOSS_GLYPH, family=fam, color=ACC, weight=700, size=c.get("glyph_size", 0.12))
-    R = dc.replace(GLOSS, family=fam, color=FG, size=c.get("gloss_size", 0.04))
-    items = [(block(c["heading"], T(0.05, weight=700), f, max_width=0.9 * W), 0)]
     rows = c.get("rows") or ([{"pairs": c["pairs"]}] if c.get("pairs") else [])
-    for row in rows:
-        if row.get("caption"):
-            items.append((block(row["caption"], T(0.03, DIM), f, max_width=0.86 * W), 0.03))
-        items.append((glossed([tuple(p) for p in row["pairs"]], frame=f, glyph=G, gloss=R, anchor=None,
-                              columns=row.get("columns") or (c.get("columns") or 6 if len(row["pairs"]) > 6 else None)),
-                      0.01 if row.get("caption") else 0.035))
-    if c.get("known"):
-        items.append((block(c["known"], T(0.028, DIM), f, max_width=0.86 * W), 0.03))
-    if c.get("words"):
-        items.append((block(c["words"], T(c.get("words_size", 0.026), SOFT), f, max_width=0.86 * W, break_at=" · "), 0.035))
-    if c.get("footnote"):
-        items.append((block(c["footnote"], T(0.024, DIM), f, max_width=0.82 * W), 0.025))
-    page = stack([x for x, _ in items], frame=f, gap=[g for _, g in items[1:]])
+
+    def compose(scale: float, max_cols: int):
+        """The title page at ``scale`` of the spec's sizes, with at most ``max_cols`` pair columns."""
+        G = dc.replace(GLOSS_GLYPH, family=fam, color=ACC, weight=700, size=c.get("glyph_size", 0.12) * scale)
+        R = dc.replace(GLOSS, family=fam, color=FG, size=c.get("gloss_size", 0.04) * scale)
+        items = [(block(c["heading"], T(0.05, weight=700), f, max_width=0.9 * W), 0)]
+        for row in rows:
+            if row.get("caption"):
+                items.append((block(row["caption"], T(0.03, DIM), f, max_width=0.86 * W), 0.03))
+            cols = row.get("columns") or c.get("columns") or 6
+            cols = min(cols, max_cols) if len(row["pairs"]) > min(cols, max_cols) else None
+            items.append((glossed([tuple(p) for p in row["pairs"]], frame=f, glyph=G, gloss=R, anchor=None, columns=cols),
+                          0.01 if row.get("caption") else 0.035))
+        if c.get("known"):
+            items.append((block(c["known"], T(0.028 * scale, DIM), f, max_width=0.86 * W), 0.03))
+        if c.get("words"):
+            items.append((block(c["words"], T(c.get("words_size", 0.026) * scale, SOFT), f, max_width=0.86 * W, break_at=" · "), 0.035 * scale))
+        if c.get("footnote"):
+            items.append((block(c["footnote"], T(0.024 * scale, DIM), f, max_width=0.82 * W), 0.025 * scale))
+        return stack([x for x, _ in items], frame=f, gap=[g for _, g in items[1:]])
+
+    # long items (phrases, not words) do not fit the spec's sizes: fewer columns, then smaller, until it fits
+    tries = [(sc, mc) for sc in (1.0, 0.85, 0.72, 0.6, 0.5) for mc in (6, 4, 3, 2)]
+    page, last = None, None
+    for sc, mc in tries:
+        try:
+            page = compose(sc, mc)
+            break
+        except ValueError as e:  # tituli refuses a page that runs off the title-safe area
+            last = e
+    if page is None:
+        raise ValueError(f"the title page does not fit even at half size: {last}")
+    if (sc, mc) != tries[0]:
+        _say(f"cards: title page fitted at {sc:.0%} size, at most {mc} columns")
     song.path("final").mkdir(exist_ok=True)
     img = trender(page, f).convert("RGB")
     img.save(song.path("final", "title.png"))
