@@ -126,7 +126,7 @@ def takes(song: Song, *, force: bool = False) -> None:
                 cur = []
         if cur:
             lines.append(cur)
-        texts = [" ".join((w.get("word") or w.get("text") or "").strip() for w in l) for l in lines]
+        texts = [" ".join((w.get("text") or w.get("word") or "").strip() for w in l) for l in lines]
         key = lambda t: "".join(t.split())
         extra = [t for t in texts if key(t) not in {key(x) for x in lyric}]
         gaps = [(round(a[-1]["end"], 1), round(b[0]["start"], 1)) for a, b in zip(lines, lines[1:]) if b[0]["start"] - a[-1]["end"] > 6]
@@ -150,7 +150,7 @@ def stem(song: Song, *, force: bool = False) -> None:
     v, st = song.take, song.settings
     code = ("import shutil;from muvid.lyricvid.glyph_align import vocal_stem;"
             f"p=vocal_stem('song_v{v}.mp3', out_dir='stems', allow_download={st.allow_download!r});"
-            "shutil.copyfile(p, 'stems/vocals.wav');print(p)")
+            "import os;os.path.samefile(p, 'stems/vocals.wav') or shutil.copyfile(p, 'stems/vocals.wav');print(p)")
     _run([sys.executable, "-c", code], cwd=song.dir, log=song.path("demucs.log"), capped=st.memory_cap)
     _say("stem:", out)
 
@@ -232,6 +232,37 @@ def treatment(song: Song) -> dict:
     }
 
 
+#: Where an ffmpeg with libass (the ``subtitles`` filter) is often found when the default one lacks it.
+LIBASS_FFMPEG_DIRS = ("/opt/homebrew/opt/ffmpeg-full/bin", "/opt/homebrew/opt/ffmpeg@6/bin", "/opt/homebrew/opt/ffmpeg@7/bin",
+                      "/usr/local/opt/ffmpeg@6/bin", "/usr/bin")
+
+
+def _has_libass(ffmpeg: str) -> bool:
+    try:
+        r = subprocess.run([ffmpeg, "-hide_banner", "-filters"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return any(l.split()[1:2] == ["subtitles"] for l in r.stdout.splitlines() if len(l.split()) > 1)
+
+
+def libass_ffmpeg_dir(preferred: str = "") -> str:
+    """A directory to put first on PATH so ``ffmpeg`` has libass: ``preferred``, else '' when the
+    default one has it, else the first of :data:`LIBASS_FFMPEG_DIRS` that does. Raises if none."""
+    import shutil
+
+    if preferred:
+        return preferred
+    default = shutil.which("ffmpeg")
+    if default and _has_libass(default):
+        return ""
+    for d in LIBASS_FFMPEG_DIRS:
+        f = Path(d) / "ffmpeg"
+        if f.exists() and _has_libass(str(f)):
+            return d
+    raise RuntimeError("no ffmpeg with libass (the subtitles filter) found; install one (e.g. brew install ffmpeg-full) "
+                       "or set songmill.ffmpeg_dir in the spec")
+
+
 def render(song: Song, *, force: bool = False) -> None:
     """muvid glyph_pages render of the cut song -> render/lyrics.mp4."""
     out = song.path("render", "lyrics.mp4")
@@ -240,8 +271,9 @@ def render(song: Song, *, force: bool = False) -> None:
     song.path("render").mkdir(exist_ok=True)
     _write_json(song.path("treatment.json"), treatment(song))
     env = dict(os.environ)
-    if song.settings.ffmpeg_dir:
-        env["PATH"] = song.settings.ffmpeg_dir + os.pathsep + env.get("PATH", "")
+    ff = libass_ffmpeg_dir(song.settings.ffmpeg_dir)
+    if ff:
+        env["PATH"] = ff + os.pathsep + env.get("PATH", "")
     _run([sys.executable, "-m", "muvid.lyricvid", "render", "song_cut.mp3", out, "--timed-text", "timing_final.json",
           "--treatment", "treatment.json"], cwd=song.dir, log=song.path("render", "render_result.json"), env=env)
     res = _json(song.path("render", "render_result.json"))
@@ -286,7 +318,8 @@ def cards(song: Song, *, force: bool = False) -> None:
         if row.get("caption"):
             items.append((block(row["caption"], T(0.03, DIM), f, max_width=0.86 * W), 0.03))
         items.append((glossed([tuple(p) for p in row["pairs"]], frame=f, glyph=G, gloss=R, anchor=None,
-                              columns=row.get("columns")), 0.01 if row.get("caption") else 0.035))
+                              columns=row.get("columns") or (c.get("columns") or 6 if len(row["pairs"]) > 6 else None)),
+                      0.01 if row.get("caption") else 0.035))
     if c.get("known"):
         items.append((block(c["known"], T(0.028, DIM), f, max_width=0.86 * W), 0.03))
     if c.get("words"):

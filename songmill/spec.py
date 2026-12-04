@@ -43,7 +43,7 @@ DEFAULT_PALETTE = {"bg": "#14161f", "fg": "#f2efe6", "accent": "#ffd23f", "dim":
 FONTS = {
     ("darwin", "kana"): "Hiragino Sans",
     ("linux", "kana"): "Noto Sans CJK JP",
-    ("darwin", "hanzi"): "PingFang SC",
+    ("darwin", "hanzi"): "Heiti SC",
     ("linux", "hanzi"): "Noto Sans CJK SC",
 }
 
