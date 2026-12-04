@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "songmill"
+version = "0.0.1"
+description = "A song folder in, a published sing-along lyric video out: a resumable, spec-driven production runner"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{ name = "Thor Whalen" }]
+keywords = ["lyric video", "sing-along", "suno", "karaoke", "language learning", "youtube", "pipeline"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Video",
+    "Topic :: Multimedia :: Sound/Audio",
+]
+# The core (spec, glosses, the runner) is stdlib only; each stage imports its component lazily.
+dependencies = []
+
+[project.optional-dependencies]
+all = ["arioso", "muvid[lyricvid,lyricvid-glyphs]", "mixing", "tituli", "yb[youtube]", "librosa"]
+test = ["pytest"]
+
+[project.scripts]
+songmill = "songmill.run:main"
+
+[project.urls]
+Homepage = "https://github.com/reeleehq/songmill"
+
+[tool.hatch.build.targets.wheel]
+packages = ["songmill"]
+
+[tool.pytest.ini_options]
+addopts = "--doctest-modules"
+testpaths = ["songmill", "tests"]
