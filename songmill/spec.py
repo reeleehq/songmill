@@ -88,7 +88,7 @@ class Song:
 
     @classmethod
     def load(cls, d: "str | Path") -> "Song":
-        d = Path(d)
+        d = Path(d).resolve()  # absolute once, so a stage that runs with cwd=d never re-joins a relative d
         p = d / "spec.json"
         if not p.exists():
             raise FileNotFoundError(f"no spec.json in {d}")

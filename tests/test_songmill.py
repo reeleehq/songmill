@@ -1,6 +1,7 @@
 """The runner, the settings and the treatment, without any component installed."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -44,3 +45,26 @@ def test_run_refuses_unknown_stages_and_runs_extra_ones_in_order(tmp_path):
     seen = []
     run(tmp_path, ["a", "check", "b"], extra={"a": lambda s, force: seen.append("a"), "b": lambda s, force: seen.append("b")})
     assert seen == ["a", "b"] and "publish" in STAGES
+
+
+def test_a_relative_song_dir_renders_inside_the_song_folder(tmp_path, monkeypatch):
+    from songmill import stages
+
+    folder = tmp_path / "song"
+    folder.mkdir()
+    _song(folder)
+
+    def fake_run(cmd, *, cwd, log=None, capped="", env=None):
+        # like the real renderer: the output path is resolved against cwd
+        out = Path(cwd) / cmd[5]
+        out.write_bytes(b"mp4")
+        Path(log).write_text(json.dumps({"meta": {"font": "f", "output": str(out)}}))
+
+    monkeypatch.setattr(stages, "_run", fake_run)
+    monkeypatch.setattr(stages, "libass_ffmpeg_dir", lambda *_: "")
+    monkeypatch.chdir(tmp_path)
+    run("song", ["render"])  # relative folder, as typed on the command line
+    assert (folder / "render" / "lyrics.mp4").exists()
+    assert not (folder / "song").exists()
+    recorded = json.loads((folder / "render" / "render_result.json").read_text())["meta"]["output"]
+    assert Path(recorded).exists() and Path(recorded).is_absolute()
