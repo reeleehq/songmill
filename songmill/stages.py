@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from songmill.glosses import caption_sources, line_glosses
+from songmill.glosses import caption_sources, line_glosses, synced_glosses
 from songmill.spec import Song
 
 Stage = Callable[..., None]
@@ -218,8 +218,11 @@ def treatment(song: Song) -> dict:
               "word_gap": v.get("word_gap", 0.9), "min_preview_s": 0.12}
     rows = v.get("rows")
     if rows:
-        params["glosses"] = line_glosses(_timed_lines(song), s)
+        # rows lit with the characters as they are sung; video.gloss_sync: false keeps them still
+        sync = v.get("gloss_sync", True)
+        params["glosses"] = (synced_glosses if sync else line_glosses)(_timed_lines(song), s)
         params["gloss_rows"] = list(rows)
+        params["gloss_sync"] = bool(sync)
     return {
         "spec_version": "1.0",
         "title": s.get("suno_title", s.get("id", "")),

@@ -32,7 +32,9 @@ def test_hanzi_songs_get_a_chinese_font_and_glosses_under_each_sung_line(tmp_pat
         {"sections": [{"lines": [{"text": "跑步 游泳", "words": []}]}]}, ensure_ascii=False))
     t = treatment(s)
     p = t["scenes"][0]["params"]
-    assert p["glosses"] == {"跑步 游泳": {"pinyin": "pǎobù · yóuyǒng", "fr": "courir · nager"}}
+    # rows in segments that light with the characters they gloss
+    assert p["glosses"] == {"跑步 游泳": {"pinyin": [["pǎobù · ", 2], ["yóuyǒng", 2]], "fr": [["courir · ", 2], ["nager", 2]]}}
+    assert p["gloss_sync"] is True
     assert p["gloss_rows"] == ["pinyin", "fr"] and p["fold_marks"] is False
     assert "SC" in t["direction"]["typography"]["family"]
 

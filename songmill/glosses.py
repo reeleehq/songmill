@@ -15,6 +15,8 @@ on-screen row with silent holes is a plausible artifact nobody re-checks.
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from typing import Iterable, Mapping, Optional
 
 JOIN = " · "
@@ -85,4 +87,86 @@ def caption_sources(captions: Mapping, glosses: Mapping[str, Mapping[str, str]])
             out[lang] = {line: g.get(src, "") for line, g in glosses.items()}
         else:
             out[lang] = src
+    return out
+
+
+#: The gloss rows whose words are counted in syllables, one per sung character (pinyin).
+SYLLABIC_ROWS = ("pinyin",)
+_VOWELS = "aeiouüvāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ"
+_NUCLEUS = re.compile(f"[{_VOWELS}]+", re.IGNORECASE)
+
+
+def syllables(word: str) -> int:
+    """How many pinyin syllables ``word`` holds: one vowel cluster each.
+
+    >>> [syllables(w) for w in ("Nǐ", "hǎo", "Lǎoshī", "xiǎo", "shénme", "Xī'ān", "·", "!")]
+    [1, 1, 2, 1, 2, 2, 0, 0]
+    """
+    return len(_NUCLEUS.findall(word))
+
+
+def _glyphs(text: str) -> int:
+    """The sung characters of ``text``: neither space nor punctuation."""
+    return sum(1 for c in text if not c.isspace() and not unicodedata.category(c).startswith("P"))
+
+
+def _by_syllable(text: str, n: int) -> Optional[list[list]]:
+    """``text`` cut after each word, each word covering its syllable count; None unless they add up to ``n``."""
+    words = re.findall(r"\S+\s*", text)
+    lead = text[: len(text) - len(text.lstrip())]
+    out: list[list] = []
+    for w in words:
+        k = syllables(w)
+        if out and k == 0:  # a separator or a stray mark rides with the word before
+            out[-1][0] += w
+        else:
+            out.append([w, k])
+    if out:
+        out[0][0] = lead + out[0][0]
+    return out if out and sum(k for _, k in out) == n else None
+
+
+def row_segments(chunks: list[str], text: str, *, syllabic: bool = False) -> list[list]:
+    """One gloss row as ``[[text, n glyphs], ...]``, for a lyric video that lights it as it is sung.
+
+    The row is cut at :data:`JOIN` when it has one part per sung chunk (a unit, or a
+    space-separated part of the line), and a syllabic row (pinyin) further at each word
+    when its syllables match the chunk's characters. What cannot be matched stays whole.
+
+    >>> row_segments(["你好", "你好"], "Nǐ hǎo · Nǐ hǎo", syllabic=True)
+    [['Nǐ ', 1], ['hǎo · ', 1], ['Nǐ ', 1], ['hǎo', 1]]
+    >>> row_segments(["你好", "你好"], "Bonjour ! · Bonjour !")
+    [['Bonjour ! · ', 2], ['Bonjour !', 2]]
+    >>> row_segments(["我叫李芳"], "Je m'appelle Li Fang")
+    [["Je m'appelle Li Fang", 4]]
+    """
+    sizes = [_glyphs(c) for c in chunks]
+    parts = text.split(JOIN)
+    if len(parts) == len(chunks) > 1:
+        segs = [[p + (JOIN if i < len(parts) - 1 else ""), k] for i, (p, k) in enumerate(zip(parts, sizes))]
+    else:
+        segs = [[text, sum(sizes)]]
+    if not syllabic:
+        return segs
+    out = []
+    for t, k in segs:
+        out.extend(_by_syllable(t, k) or [[t, k]])
+    return out
+
+
+def synced_glosses(lines: Iterable[str], spec: Mapping, *, syllabic_rows: Iterable[str] = SYLLABIC_ROWS) -> dict:
+    """``{sung line: {row: [[text, n], ...]}}``: :func:`line_glosses` cut into segments that light
+    with the characters they gloss (muvid ``glyph_pages`` with ``gloss_sync``).
+
+    >>> spec = {"unit_glosses": {"跑步": {"pinyin": "pǎobù", "fr": "courir"}, "游泳": {"pinyin": "yóuyǒng", "fr": "nager"}}}
+    >>> synced_glosses(["跑步游泳"], spec)["跑步游泳"]["fr"]
+    [['courir · ', 2], ['nager', 2]]
+    """
+    syllabic_rows = set(syllabic_rows)
+    per_line = {_key(k) for k in (spec.get("glosses") or {})}
+    per_unit = {_key(k) for k in (spec.get("unit_glosses") or {})}
+    out = {}
+    for line, rows in line_glosses(list(lines), spec).items():
+        chunks = line.split() if _key(line) in per_line else (segment(line, per_unit) or [line])
+        out[line] = {r: row_segments(chunks, t, syllabic=r in syllabic_rows) for r, t in rows.items()}
     return out
