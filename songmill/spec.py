@@ -12,7 +12,8 @@ Keys a stage reads (all optional unless the stage says otherwise):
     which Suno take (``"1"``, ``"2"``) the video is made from; set by a person or a
     consumer's picker before ``stem``.
 ``script``
-    ``"kana"`` (default) or ``"hanzi"``: muvid's alignment romanizer.
+    ``"kana"`` (default), ``"hanzi"`` or ``"devanagari"`` (Hindi, timed per akshara):
+    muvid's alignment romanizer, and the font family for render.
 ``emphasis``, ``palette``, ``video`` (``lines_on_screen``, ``size``, ``font``, ``rows``)
     the ``render`` stage.
 ``glosses`` / ``unit_glosses``
@@ -45,6 +46,8 @@ FONTS = {
     ("linux", "kana"): "Noto Sans CJK JP",
     ("darwin", "hanzi"): "Heiti SC",
     ("linux", "hanzi"): "Noto Sans CJK SC",
+    ("darwin", "devanagari"): "Kohinoor Devanagari",
+    ("linux", "devanagari"): "Noto Sans Devanagari",
 }
 
 
