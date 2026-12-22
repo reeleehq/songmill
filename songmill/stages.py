@@ -35,10 +35,10 @@ def _run(cmd, *, cwd, log=None, capped: str | None = None, slots: int = DFLT_SLO
     """Run a command; ``capped`` (a memory cap, ``""`` for the default) makes it a heavy job."""
     cmd = [str(c) for c in cmd]
     out = open(log, "w") if log else None
-    how = dict(cwd=cwd, stdout=out or None, stderr=subprocess.STDOUT if out else None, env=env)
+    how = dict(cwd=cwd, stdout=out or None, stderr=subprocess.STDOUT if out else None)
     try:
         if capped is None:
-            code = subprocess.run(cmd, **how).returncode
+            code = subprocess.run(cmd, env=env, **how).returncode
         else:
             code = run_heavy(cmd, memory=capped, slots=slots, **how)
     finally:

@@ -3,8 +3,9 @@
 The watchdog is :func:`ps.run_capped` (nice 19, the process tree killed past the cap); on Linux
 the command also runs in a ``systemd-run`` scope with ``MemoryMax``, where that exists. Around
 it, :func:`slot` limits how many heavy jobs run at once on this machine, across processes: flock
-files in a per-user temp folder, freed by the kernel if a holder dies. On Windows, which has
-neither, the command runs uncapped.
+files in a per-user folder under ``/tmp`` (``$SONGMILL_SLOT_DIR``), freed by the kernel when the
+process holding one dies. That process is songmill, not the job: if songmill is killed with
+SIGKILL, its job runs on, uncapped and without a slot. On Windows the command runs uncapped.
 """
 
 from __future__ import annotations
@@ -13,12 +14,16 @@ import contextlib
 import os
 import shutil
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Iterator, Optional
 
 DFLT_SLOTS = 2
+#: ``memory_cap`` of ``"none"`` turns the cap off (the slots and the priority stay).
+NO_CAP = "none"
+#: The systemd scope's ``MemoryMax`` sits above the watchdog's cap, so the watchdog, which
+#: can name the cap in its error, normally acts first.
+_SCOPE_HEADROOM = 1.25
 #: The memory cap of a heavy stage when the spec gives none. Estimates: a Linux box is often a
 #: shared server; elsewhere the figure also counts GPU memory (macOS physical footprint).
 DFLT_MEMORY_CAP = {"linux": "2600M"}
@@ -43,9 +48,12 @@ def parse_memory(text: str) -> int:
     t = str(text).strip().upper().removesuffix("B")
     unit = _UNITS.get(t[-1:], 1)
     try:
-        return int(float(t[:-1] if t[-1:] in _UNITS else t) * unit)
-    except ValueError:
-        raise ValueError(f"memory cap must look like '6G' or '2600M', got {text!r}") from None
+        number = int(float(t[:-1] if t[-1:] in _UNITS else t) * unit)
+    except (ValueError, OverflowError):
+        number = 0
+    if number <= 0:
+        raise ValueError(f"memory cap must look like '6G' or '2600M' (or {NO_CAP!r}), got {text!r}")
+    return number
 
 
 def default_memory_cap() -> str:
@@ -53,7 +61,8 @@ def default_memory_cap() -> str:
 
 
 def default_slot_dir() -> Path:
-    return Path(tempfile.gettempdir()) / f"heavy-job-slots-{os.getuid()}"
+    # not tempfile.gettempdir(): that follows $TMPDIR, and the slots are for the whole machine
+    return Path(os.environ.get("SONGMILL_SLOT_DIR") or f"/tmp/heavy-job-slots-{os.getuid()}")
 
 
 @contextlib.contextmanager
@@ -88,7 +97,7 @@ def slot(*, slots: int = DFLT_SLOTS, wait: bool = True, lock_dir: Optional[Path]
 
 
 def run_heavy(cmd, *, cwd, memory: str = "", slots: int = DFLT_SLOTS, wait: bool = True,
-              stdout=None, stderr=None, env=None, every: float = _POLL_S) -> int:
+              stdout=None, stderr=None, every: float = _POLL_S) -> int:
     """Run ``cmd`` in ``cwd`` in a heavy-job slot, capped at ``memory``; return its returncode.
 
     Raises:
@@ -97,18 +106,21 @@ def run_heavy(cmd, *, cwd, memory: str = "", slots: int = DFLT_SLOTS, wait: bool
     if os.name == "nt":
         import subprocess
 
-        return subprocess.run(cmd, cwd=cwd, stdout=stdout, stderr=stderr, env=env).returncode
+        return subprocess.run(cmd, cwd=cwd, stdout=stdout, stderr=stderr).returncode
     from ps import run_capped
 
     memory = memory or default_memory_cap()
-    max_bytes = parse_memory(memory)
-    if env is not None:
-        cmd = ["env", *(f"{k}={v}" for k, v in env.items()), *cmd]
-    if sys.platform.startswith("linux") and shutil.which("systemd-run"):
-        cmd = ["systemd-run", "--scope", "--quiet", "-p", f"MemoryMax={memory}", *cmd]
+    capped = memory.strip().lower() != NO_CAP
+    max_bytes = parse_memory(memory) if capped else 2**62
+    scoped = capped and sys.platform.startswith("linux") and shutil.which("systemd-run")
+    if scoped:
+        limit = f"MemoryMax={int(max_bytes * _SCOPE_HEADROOM)}"
+        cmd = ["systemd-run", "--scope", "--quiet", "-p", limit, *cmd]
     cmd = [sys.executable, "-c", _EXEC_IN, str(cwd), *cmd]
     with slot(slots=slots, wait=wait):
         done = run_capped(cmd, max_bytes=max_bytes, stdout=stdout, stderr=stderr, every=every)
     if done.killed:
         raise RuntimeError(f"stopped: used {done.peak_bytes / 2**30:.1f} GiB, over its {memory} memory cap")
+    if scoped and done in (-9, 137):
+        raise RuntimeError(f"killed (signal 9), probably over its {memory} memory cap")
     return int(done)
