@@ -109,7 +109,7 @@ def run_heavy(cmd, *, cwd, memory: str = "", slots: int = DFLT_SLOTS, wait: bool
         return subprocess.run(cmd, cwd=cwd, stdout=stdout, stderr=stderr).returncode
     from ps import run_capped
 
-    memory = memory or default_memory_cap()
+    memory = str(memory or default_memory_cap())
     capped = memory.strip().lower() != NO_CAP
     max_bytes = parse_memory(memory) if capped else 2**62
     scoped = capped and sys.platform.startswith("linux") and shutil.which("systemd-run")
