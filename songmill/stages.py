@@ -3,7 +3,7 @@
 Every stage is ``stage(song: Song, *, force: bool = False)`` and is resumable: a stage whose
 output exists is skipped unless ``force``. Stages that spend money (``song``) persist the
 external id BEFORE they wait, so a crash never pays twice. The heavy ones (``stem``,
-``timing``) run in a child process, under a memory cap on Linux.
+``timing``) run in a child process through :mod:`songmill.heavy` (slots, memory cap, low priority).
 
 Components, never re-implemented here: arioso (Suno, timestamped lyrics), muvid (vocal stem,
 per-glyph timing and its reconcile, the lyric render, caption tracks), mixing (crop, fade,
@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Callable
 
 from songmill.glosses import caption_sources, line_glosses, synced_glosses
+from songmill.heavy import DFLT_SLOTS, run_heavy
 from songmill.spec import Song
 
 Stage = Callable[..., None]
@@ -30,18 +31,21 @@ def _say(*a):
     print(*a, flush=True)
 
 
-def _run(cmd, *, cwd, log=None, capped: str = "", env=None) -> None:
+def _run(cmd, *, cwd, log=None, capped: str | None = None, slots: int = DFLT_SLOTS, env=None) -> None:
+    """Run a command; ``capped`` (a memory cap, ``""`` for the default) makes it a heavy job."""
     cmd = [str(c) for c in cmd]
-    if capped and sys.platform.startswith("linux"):
-        cmd = ["systemd-run", "--scope", "--quiet", "-p", f"MemoryMax={capped}", "nice", "-n", "15", *cmd]
     out = open(log, "w") if log else None
+    how = dict(cwd=cwd, stdout=out or None, stderr=subprocess.STDOUT if out else None, env=env)
     try:
-        r = subprocess.run(cmd, cwd=cwd, stdout=out or None, stderr=subprocess.STDOUT if out else None, env=env)
+        if capped is None:
+            code = subprocess.run(cmd, **how).returncode
+        else:
+            code = run_heavy(cmd, memory=capped, slots=slots, **how)
     finally:
         if out:
             out.close()
-    if r.returncode:
-        raise RuntimeError(f"failed ({r.returncode}): {' '.join(cmd)}" + (f"  (see {log})" if log else ""))
+    if code:
+        raise RuntimeError(f"failed ({code}): {' '.join(cmd)}" + (f"  (see {log})" if log else ""))
 
 
 def _json(p: Path):
@@ -151,7 +155,8 @@ def stem(song: Song, *, force: bool = False) -> None:
     code = ("import shutil;from muvid.lyricvid.glyph_align import vocal_stem;"
             f"p=vocal_stem('song_v{v}.mp3', out_dir='stems', allow_download={st.allow_download!r});"
             "import os;os.path.samefile(p, 'stems/vocals.wav') or shutil.copyfile(p, 'stems/vocals.wav');print(p)")
-    _run([sys.executable, "-c", code], cwd=song.dir, log=song.path("demucs.log"), capped=st.memory_cap)
+    _run([sys.executable, "-c", code], cwd=song.dir, log=song.path("demucs.log"), capped=st.memory_cap,
+         slots=st.heavy_slots)
     _say("stem:", out)
 
 
@@ -175,7 +180,7 @@ def timing(song: Song, *, force: bool = False) -> None:
         cmd.append("--repair-spills")
     if song.spec.get("timing_overrides") is not None:
         cmd += ["--timing-overrides", "spec.json"]
-    _run(cmd, cwd=song.dir, log=song.path("timing_report.json"), capped=st.memory_cap)
+    _run(cmd, cwd=song.dir, log=song.path("timing_report.json"), capped=st.memory_cap, slots=st.heavy_slots)
     t = _json(out)
     gl = [g for sec in t["sections"] for l in sec["lines"] for w in l["words"] for g in w["glyphs"]]
     _say(f"timing: {sum(g.get('measured', False) for g in gl)}/{len(gl)} glyphs measured; report timing_report.json")

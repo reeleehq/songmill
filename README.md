@@ -33,6 +33,8 @@ A consumer adds its own stages (picking a take, storing the files, feeding an ap
 
 The keys each stage reads are listed in `songmill.spec`. Production settings that are not about one song (pads, fades, the end card's length, memory cap, playlists every upload joins) are `Settings` fields, overridable from the spec's `songmill` section.
 
+The heavy stages (`stem`, `timing`) run at low priority on every platform, under a memory cap (`memory_cap`), and at most `heavy_slots` (2) at once on the machine; a third waits.
+
 Glosses come per sung line (`glosses`) or per sung unit (`unit_glosses`, joined over a line's units); they are resolved against the lines the singer actually sang, and a sung line with no gloss is an error, not a silent hole in the captions.
 
 ## Notes
