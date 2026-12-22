@@ -66,7 +66,8 @@ class Settings:
     poll_timeout_s: int = 1500
     allow_download: bool = True  # Demucs / MMS_FA weights (CC-BY-NC) may be fetched
     repair_spills: bool = True
-    memory_cap: str = "2600M"  # Linux only: the heavy stages run under a systemd scope
+    memory_cap: str = ""  # of a heavy stage, like "6G"; "": songmill.heavy's default for the platform; "none": no cap
+    heavy_slots: int = 2  # heavy stages at once on this machine; keep it the same across songs
     ffmpeg_dir: str = ""  # a directory whose ffmpeg has libass, put first on PATH for render
     playlists: tuple = ()  # YouTube playlists every upload joins (plus the spec's own)
 

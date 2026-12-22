@@ -19,8 +19,9 @@ classifiers = [
     "Topic :: Multimedia :: Video",
     "Topic :: Multimedia :: Sound/Audio",
 ]
-# The core (spec, glosses, the runner) is stdlib only; each stage imports its component lazily.
-dependencies = []
+# The core (spec, glosses, the runner) is stdlib only, plus ps (no dependencies of its own) for
+# the capped heavy stages; each stage imports its component lazily.
+dependencies = ["ps>=0.1.31"]
 
 [project.optional-dependencies]
 all = ["arioso", "muvid[lyricvid,lyricvid-glyphs]", "mixing", "tituli", "yb[youtube]", "librosa"]
