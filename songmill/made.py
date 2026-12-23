@@ -61,8 +61,8 @@ def _read(song: Song) -> dict:
         return {}
     try:
         notes = json.loads(p.read_text(encoding="utf-8"))
-        if not isinstance(notes, dict):
-            raise ValueError("it holds no JSON object")
+        if not isinstance(notes, dict) or not all(isinstance(n, dict) for n in notes.values()):
+            raise ValueError("it is not an object of notes")
         return notes
     except ValueError as e:
         raise ValueError(f"{p} cannot be read ({e}); move it away to go on without its notes") from e

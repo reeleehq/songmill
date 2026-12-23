@@ -356,15 +356,17 @@ def test_a_mosaic_made_again_with_the_same_content_is_accepted(folder):
     assert folder.run() == ["assemble"]
 
 
-def test_a_forced_stage_is_followed_even_if_its_output_was_missing(folder):
+@pytest.mark.parametrize("at", range(4))
+def test_a_forced_stage_is_followed_even_if_its_output_was_missing(folder, at):
     folder.run()
-    drop(folder, "song_cut.mp3")
-    assert folder.run("cut", force=True) == ["cut"]
-    assert folder.run() == ["render", "assemble"]
+    drop(folder, OUTPUTS[at])
+    assert folder.run(CHAIN[at], force=True) == [CHAIN[at]]
+    assert folder.run() == CHAIN[at + 1 :]
 
 
-def test_notes_that_are_no_object_are_named(folder):
+@pytest.mark.parametrize("text", ["[]", '{"stem": []}'])
+def test_notes_that_are_no_object_are_named(folder, text):
     folder.run()
-    (folder.path / NOTE).write_text("[]")
+    (folder.path / NOTE).write_text(text)
     with pytest.raises(ValueError, match=f"{NOTE} cannot be read"):
         folder.run()
