@@ -96,7 +96,7 @@ def _line_parts(lines: Iterable[str], spec: Mapping, *, rows: Iterable[str]) -> 
             given = [per_unit[u] for u in units]
         texts = {}
         for r in dict.fromkeys(r for g in given for r in g):
-            if wrong := [g[r] for g in given if g.get(r) and not isinstance(g[r], str)]:
+            if wrong := [g[r] for g in given if g.get(r) is not None and not isinstance(g[r], str)]:
                 raise ValueError(f"the {r!r} gloss of {line} is not a text: {wrong[0]!r}")
             if all(g.get(r) is not None for g in given):
                 texts[r] = [g[r] for g in given]

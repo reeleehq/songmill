@@ -83,7 +83,7 @@ def test_a_null_entry_of_a_sung_line_is_a_missing_gloss(spec, said):
         assert made(["a"], spec) == {"a": {}}  # nobody asks for a row
 
 
-@pytest.mark.parametrize("value", [["courir", "vite"], True, 5, {"x": "y"}])
+@pytest.mark.parametrize("value", [["courir", "vite"], True, 5, {"x": "y"}, [], {}, 0, False])
 @pytest.mark.parametrize("line, kind", [("跑步 游泳", "unit_glosses"), ("游泳 跑步", "unit_glosses"), ("跑步", "glosses")])
 def test_a_gloss_that_is_not_a_text_is_refused_by_name(value, line, kind):
     spec = {kind: {"跑步": {"fr": value}, "游泳": {"fr": "nager"}}}
