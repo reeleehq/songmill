@@ -48,6 +48,59 @@ def test_an_empty_row_is_left_out_of_a_synced_screen_too():
         "跑步": {"fr": [["courir", 2]]}, "游泳": {"fr": ""}}
 
 
+def _synced(line, texts, row="fr", **more):
+    return synced_glosses([line], {"unit_glosses": {u: {row: t} for u, t in texts.items()}, **more}, rows=[row])[line][row]
+
+
+@pytest.mark.parametrize("texts, segments", [
+    ({"跑步": "courir", "游泳": "", "唱歌": "chanter"}, [["courir · ", 4], ["chanter", 2]]),
+    ({"跑步": "courir", "游泳": "nager", "唱歌": ""}, [["courir · ", 2], ["nager", 4]]),
+    ({"跑步": "courir", "游泳": "", "唱歌": ""}, [["courir", 6]]),
+    ({"跑步": "", "游泳": "nager", "唱歌": "chanter"}, [["", 2], ["nager · ", 2], ["chanter", 2]]),
+    ({"跑步": "", "游泳": "", "唱歌": "chanter"}, [["", 4], ["chanter", 2]]),
+    ({"跑步": "courir · vite", "游泳": "nager", "唱歌": "chanter"}, [["courir · vite · ", 2], ["nager · ", 2], ["chanter", 2]]),
+])
+@pytest.mark.parametrize("line", ["跑步 游泳 唱歌", "跑步游泳唱歌"])
+def test_a_unit_without_a_text_leaves_the_others_lit_in_their_time(line, texts, segments):
+    assert _synced(line, texts) == segments
+    # what is shown is the row of a still screen, and every sung character is counted
+    spec = {"unit_glosses": {u: {"fr": t} for u, t in texts.items()}}
+    assert "".join(t for t, _ in segments) == line_glosses([line], spec)[line]["fr"] and sum(n for _, n in segments) == 6
+
+
+def test_a_syllabic_row_with_an_empty_unit_is_still_cut_at_its_words():
+    assert _synced("你好 跑步 你好", {"你好": "Nǐ hǎo", "跑步": ""}, "pinyin") == [["Nǐ ", 1], ["hǎo · ", 3], ["Nǐ ", 1], ["hǎo", 1]]
+
+
+@pytest.mark.parametrize("spec, said", [
+    ({"glosses": {"a": None, "b": {"fr": "x"}}}, "no 'fr' gloss for 1 sung line.*: a;"),
+    ({"unit_glosses": {"a": None, "b": {"fr": "x"}}}, "no 'fr' gloss for 1 sung line.*: a .a.;"),
+])
+def test_a_null_entry_of_a_sung_line_is_a_missing_gloss(spec, said):
+    for made in (line_glosses, synced_glosses):
+        with pytest.raises(ValueError, match=said):
+            made(["a", "b"], spec, rows=["fr"])
+        assert made(["a"], spec) == {"a": {}}  # nobody asks for a row
+
+
+@pytest.mark.parametrize("value", [["courir", "vite"], True, 5, {"x": "y"}, [], {}, 0, False])
+@pytest.mark.parametrize("line, kind", [("跑步 游泳", "unit_glosses"), ("游泳 跑步", "unit_glosses"), ("跑步", "glosses")])
+def test_a_gloss_that_is_not_a_text_is_refused_by_name(value, line, kind):
+    spec = {kind: {"跑步": {"fr": value}, "游泳": {"fr": "nager"}}}
+    before = json.dumps(spec)
+    for made in (line_glosses, synced_glosses):
+        with pytest.raises(ValueError, match=f"the 'fr' gloss of {line} is not a text"):
+            made([line], spec)
+    assert json.dumps(spec) == before
+
+
+@pytest.mark.parametrize("text", ["courir ·  · chanter", " · nager · chanter", "courir · nager · ", "courir", " · "])
+def test_a_line_with_a_gloss_of_its_own_shows_it_as_it_is_written(text):
+    line = "跑步 游泳 唱歌"
+    segments = synced_glosses([line], {"glosses": {line: {"fr": text}}})[line]["fr"]
+    assert "".join(t for t, _ in segments) == text and sum(n for _, n in segments) == 6
+
+
 def test_every_lacking_row_is_named_at_once():
     with pytest.raises(ValueError, match="no 'en' gloss.*: a; no 'fr' gloss.*: b;"):
         line_glosses(["a", "b"], {"glosses": {"a": {"fr": "x"}, "b": {"en": "y"}}}, rows=["en", "fr"])

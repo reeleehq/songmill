@@ -72,9 +72,18 @@ def line_glosses(lines: Iterable[str], spec: Mapping, *, rows: Iterable[str] = (
     ...
     ValueError: no 'fr' gloss for 1 sung line(s): 跑步 游泳 (游泳); write "" to leave one out on purpose
     """
+    return {
+        line: {r: JOIN.join(filter(None, parts)) for r, parts in texts.items()}
+        for line, (_, texts) in _line_parts(lines, spec, rows=rows).items()
+    }
+
+
+def _line_parts(lines: Iterable[str], spec: Mapping, *, rows: Iterable[str]) -> dict[str, tuple[Optional[list[str]], dict[str, list[str]]]]:
+    """``{sung line: (its units, {row: [the text of each unit]})}``; for a line with a gloss of its own, ``(None, {row: [text]})``."""
     rows = list(rows)
-    per_line = {_key(k): v for k, v in (spec.get("glosses") or {}).items()}
-    per_unit = {_key(k): v for k, v in (spec.get("unit_glosses") or {}).items()}
+    # a null entry has no rows: it is missing like any other
+    per_line = {_key(k): v or {} for k, v in (spec.get("glosses") or {}).items()}
+    per_unit = {_key(k): v or {} for k, v in (spec.get("unit_glosses") or {}).items()}
     out, missing, lacking = {}, [], {r: [] for r in rows}
     for line in lines:
         if _key(line) in per_line:
@@ -87,9 +96,11 @@ def line_glosses(lines: Iterable[str], spec: Mapping, *, rows: Iterable[str] = (
             given = [per_unit[u] for u in units]
         texts = {}
         for r in dict.fromkeys(r for g in given for r in g):
+            if wrong := [g[r] for g in given if g.get(r) is not None and not isinstance(g[r], str)]:
+                raise ValueError(f"the {r!r} gloss of {line} is not a text: {wrong[0]!r}")
             if all(g.get(r) is not None for g in given):
-                texts[r] = JOIN.join(g[r] for g in given if g[r])
-        out[line] = texts
+                texts[r] = [g[r] for g in given]
+        out[line] = units, texts
         for r in rows:
             if r not in texts:
                 without = [u for u in dict.fromkeys(units or ()) if per_unit[u].get(r) is None]
@@ -158,12 +169,13 @@ def _by_syllable(text: str, n: int) -> Optional[list[list]]:
     return out if out and sum(k for _, k in out) == n else None
 
 
-def row_segments(chunks: list[str], text: str, *, syllabic: bool = False) -> list[list]:
+def row_segments(chunks: list[str], text: str | list[str], *, syllabic: bool = False) -> list[list]:
     """One gloss row as ``[[text, n glyphs], ...]``, for a lyric video that lights it as it is sung.
 
-    The row is cut at :data:`JOIN` when it has one part per sung chunk (a unit, or a
-    space-separated part of the line), and a syllabic row (pinyin) further at each word
-    when its syllables match the chunk's characters. What cannot be matched stays whole.
+    ``text`` is the row, cut at :data:`JOIN` when that gives one part per sung chunk (a unit, or a
+    space-separated part of the line), or the list of those parts. A syllabic row (pinyin) is cut
+    further at each word when its syllables match the chunk's characters. What cannot be matched
+    stays whole. An empty part of a list shows nothing: the text before it stays the last one lit.
 
     >>> row_segments(["你好", "你好"], "Nǐ hǎo · Nǐ hǎo", syllabic=True)
     [['Nǐ ', 1], ['hǎo · ', 1], ['Nǐ ', 1], ['hǎo', 1]]
@@ -171,18 +183,25 @@ def row_segments(chunks: list[str], text: str, *, syllabic: bool = False) -> lis
     [['Bonjour ! · ', 2], ['Bonjour !', 2]]
     >>> row_segments(["我叫李芳"], "Je m'appelle Li Fang")
     [["Je m'appelle Li Fang", 4]]
+    >>> row_segments(["跑步", "游泳", "唱歌"], ["courir", "", "chanter"])
+    [['courir · ', 4], ['chanter', 2]]
     """
-    sizes = [_glyphs(c) for c in chunks]
-    parts = text.split(JOIN)
-    if len(parts) == len(chunks) > 1:
-        segs = [[p + (JOIN if i < len(parts) - 1 else ""), k] for i, (p, k) in enumerate(zip(parts, sizes))]
+    if isinstance(text, str):
+        parts, shown = text.split(JOIN), None
     else:
-        segs = [[text, sum(sizes)]]
-    if not syllabic:
-        return segs
-    out = []
-    for t, k in segs:
-        out.extend(_by_syllable(t, k) or [[t, k]])
+        parts, text = list(text), JOIN.join(filter(None, text))
+        shown = [i for i, part in enumerate(parts) if part]
+    if len(parts) != len(chunks):
+        chunks, parts, shown = ["".join(chunks)], [text], None
+    followed = shown[:-1] if shown is not None else range(len(parts) - 1)  # the parts a separator comes after
+    out: list[list] = []
+    for i, (chunk, part) in enumerate(zip(chunks, parts)):
+        n = _glyphs(chunk)
+        part += JOIN if i in followed else ""
+        if part or not out:
+            out.extend((syllabic and _by_syllable(part, n)) or [[part, n]])
+        else:
+            out[-1][1] += n
     return out
 
 
@@ -195,10 +214,11 @@ def synced_glosses(lines: Iterable[str], spec: Mapping, *, rows: Iterable[str] =
     [['courir · ', 2], ['nager', 2]]
     """
     syllabic_rows = set(syllabic_rows)
-    per_line = {_key(k) for k in (spec.get("glosses") or {})}
-    per_unit = {_key(k) for k in (spec.get("unit_glosses") or {})}
     out = {}
-    for line, texts in line_glosses(list(lines), spec, rows=rows).items():
-        chunks = line.split() if _key(line) in per_line else (segment(line, per_unit) or [line])
-        out[line] = {r: row_segments(chunks, t, syllabic=r in syllabic_rows) if t else "" for r, t in texts.items()}
+    for line, (units, texts) in _line_parts(lines, spec, rows=rows).items():
+        out[line] = {}
+        for r, parts in texts.items():
+            # a unit's text goes with that unit; a line's own gloss is one text, cut where it can be
+            chunks, text = (units, parts) if units else (line.split(), parts[0])
+            out[line][r] = row_segments(chunks, text, syllabic=r in syllabic_rows) if any(parts) else ""
     return out
