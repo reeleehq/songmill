@@ -159,7 +159,7 @@ def test_a_song_made_before_the_notes_is_left_alone_and_told(folder, capsys):
     capsys.readouterr()
     assert folder.run() == [] and folder.takes() == {"take1"}
     out = capsys.readouterr().out
-    assert all(f"{s}: exists (its take was not noted; --force" in out for s in CHAIN)
+    assert all(f"{s}: exists (its take was not noted; if it is another one: run `stem --force` alone" in out for s in CHAIN)
     assert folder.run("stem", force=True) == ["stem"]
     assert folder.run() == CHAIN[1:] and folder.takes() == {"take2"}
 
@@ -172,17 +172,13 @@ def test_a_stem_that_was_only_missing_changes_nothing_after_it(folder):
 
 
 def test_a_mosaic_of_an_earlier_render_is_refused(folder):
-    import os
-
     folder.run()
     mosaic = folder.path / "render/lyrics_mosaic.mp4"
-    mosaic.write_text("take1")
-    os.utime(mosaic, (1, 1))
+    mosaic.write_text("take1 mosaic")
     folder.choose("2")
     with pytest.raises(ValueError, match="earlier render"):
         folder.run()
     mosaic.write_text("take2 mosaic")
-    os.utime(mosaic, (4e9, 4e9))
     assert folder.run() == ["assemble"]
     assert (folder.path / "final/v.mp4").read_text() == "take2 mosaic"
 
@@ -228,3 +224,111 @@ def test_a_song_published_before_the_notes_publishes_as_before(folder, uploads):
     (folder.path / "final/publish_result_unlisted.json").write_text('{"video_id": "old", "url": "u"}')
     folder.run("publish")
     assert uploads == []
+
+
+def drop(folder, *names):
+    for n in names:
+        (folder.path / n).rename(folder.path / f"dropped_{Path(n).name}")
+
+
+@pytest.mark.parametrize("noted", [True, False])
+@pytest.mark.parametrize("missing, ran", [("song_cut.mp3", ["cut"]), ("render/lyrics.mp4", ["render"]),
+                                          ("timing_final.json", ["timing", "cut"])])
+def test_filling_in_a_missing_output_rebuilds_nothing_after_it(folder, noted, missing, ran):
+    folder.run()
+    length = folder.duration()
+    (folder.path / "render/lyrics_mosaic.mp4").write_text("take1 mosaic")
+    if not noted:
+        folder.forget()
+    drop(folder, missing)
+    assert folder.run() == ran and folder.duration() == length
+    assert folder.run() == []
+
+
+@pytest.mark.parametrize("noted", [True, False])
+def test_a_stem_interrupted_while_filling_in_still_rebuilds_nothing(folder, noted, monkeypatch):
+    folder.run()
+    if not noted:
+        folder.forget()
+    drop(folder, "stems/vocals.wav")
+    real = stages._run
+
+    def dies_after_writing(cmd, **kw):
+        real(cmd, **kw)
+        raise RuntimeError("killed")
+
+    with monkeypatch.context() as m:
+        m.setattr(stages, "_run", dies_after_writing)
+        with pytest.raises(RuntimeError):
+            folder.run("stem")
+    assert folder.run() == ["stem"]
+
+
+@pytest.mark.parametrize("stage", ["stem", "timing"])
+def test_a_stage_that_failed_without_writing_changes_no_note(folder, uploads, monkeypatch, stage):
+    folder.run()
+    before = (folder.path / NOTE).read_text()
+
+    def dies(cmd, **kw):
+        raise RuntimeError("no memory")
+
+    with monkeypatch.context() as m:
+        m.setattr(stages, "_run", dies)
+        with pytest.raises(RuntimeError):
+            folder.run(stage, force=True)
+    assert (folder.path / NOTE).read_text() == before
+    assert folder.run() == []
+
+
+def test_what_is_made_from_an_output_of_unknown_take_is_not_said_to_be_of_the_spec_s(folder, capsys):
+    folder.run()
+    folder.forget()
+    folder.choose("2")
+    folder.run("timing", force=True)
+    assert "the take of vocals.wav was not noted" in capsys.readouterr().out
+    folder.run()
+    assert json.loads((folder.path / NOTE).read_text())["assemble"]["take"] is None
+    folder.run("stem", force=True)
+    assert folder.run() == CHAIN[1:] and folder.takes() == {"take2"}
+    assert json.loads((folder.path / NOTE).read_text())["assemble"]["take"] == "2"
+
+
+def _with_texts(folder):
+    song = Song.load(folder.path)
+    song.spec |= {"yt_title": "t", "yt_description": "d"}
+    song.save()
+
+
+def test_a_published_folder_that_lost_its_notes_can_still_be_finished(folder, uploads, capsys):
+    _with_texts(folder)
+    folder.run()
+    folder.run("publish")
+    folder.forget()
+    folder.run("publish")
+    assert uploads == ["take1"] and "was not noted" in capsys.readouterr().out
+
+
+def test_a_song_published_before_the_notes_then_remade_says_its_video_stays(folder, uploads, capsys):
+    folder.run()
+    (folder.path / "final/publish_result_unlisted.json").write_text('{"video_id": "old", "url": "u"}')
+    folder.run("publish")
+    assert uploads == [] and "publish: u stays as it is" in capsys.readouterr().out
+
+
+def test_unreadable_notes_are_named(folder):
+    folder.run()
+    (folder.path / NOTE).write_text("")
+    with pytest.raises(ValueError, match=f"{NOTE} cannot be read"):
+        folder.run()
+
+
+def test_a_mosaic_of_the_other_take_is_refused_when_the_render_is_gone(folder):
+    folder.run()
+    (folder.path / "render/lyrics_mosaic.mp4").write_text("take1 mosaic")
+    drop(folder, "render/lyrics.mp4")
+    folder.choose("2")
+    with pytest.raises(ValueError, match="earlier render"):
+        folder.run()
+    drop(folder, "render/lyrics.mp4")
+    with pytest.raises(ValueError, match="earlier render"):
+        folder.run()

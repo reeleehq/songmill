@@ -1,33 +1,42 @@
 """Which take each output was made from, so that choosing the other take is followed.
 
-The stages from ``stem`` to ``assemble`` each read what the ones before them wrote, and skip
-when their own output exists. That is only right while the output still belongs to the spec's
-``take`` and to the outputs before it. ``made_from.json`` in the song folder notes, per stage,
-the take its output was made from, or why it has to be made again:
+The stages from ``stem`` to ``assemble`` each read what earlier ones wrote, and skip when their
+own output exists. That is only right while the output still belongs to the spec's ``take`` and
+to the outputs it was made from. ``made_from.json`` in the song folder notes, per stage, the
+take its output was made from, or why it has to be made again:
 
 - a stage whose output was made from another take makes it again;
 - a stage that makes its output again marks the later outputs that exist, so that they follow;
-- a stage refuses to work from an earlier output that is itself outdated;
-- an output with no note (made before notes were kept, or restored from elsewhere) is left
-  as it is, and the stage says that it cannot tell.
-
-A consumer's own stage that replaces one of these keeps the notes right by working inside
-:func:`making`.
+- a stage that only fills in a missing output marks nothing, since the later outputs already
+  belong to it. The one exception: a new ``timing_final.json`` has the uncut length, so ``cut``
+  runs again;
+- a stage refuses to work from an input that is itself outdated;
+- an output with no note (made before notes were kept, or restored from elsewhere) is left as
+  it is, and the stage says that it cannot tell. What is made from it has no known take either.
 """
 
 from __future__ import annotations
 
 import json
+import os
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator, Optional
 
 from songmill.spec import Song
 
 NOTE = "made_from.json"
-#: The stages whose output depends on the take, each on all those before it.
-CHAIN = ("stem", "timing", "cut", "render", "assemble")
+#: The stages whose output depends on the take, in order, each with the stages whose outputs it reads.
+INPUTS = {
+    "stem": (),
+    "timing": ("stem",),
+    "cut": ("stem", "timing"),
+    "render": ("timing", "cut"),
+    "assemble": ("timing", "render"),
+}
+CHAIN = tuple(INPUTS)
 UNFINISHED = "the last run did not finish"
+FROM_THE_START = "run `stem --force` alone, then the other stages without --force"
 
 
 def output(song: Song, stage: str) -> Path:
@@ -41,37 +50,62 @@ def output(song: Song, stage: str) -> Path:
     }[stage]
 
 
-def _take(song: Song) -> Optional[str]:
+def _take(song: Song) -> str | None:
     take = song.spec.get("take")
     return str(take) if take else None
 
 
 def _read(song: Song) -> dict:
     p = song.path(NOTE)
-    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    if not p.exists():
+        return {}
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except ValueError as e:
+        raise ValueError(f"{p} cannot be read ({e}); move it away to go on without its notes") from e
 
 
 def _write(song: Song, notes: dict) -> None:
-    song.path(NOTE).write_text(json.dumps(notes, ensure_ascii=False, indent=1), encoding="utf-8")
+    p = song.path(NOTE)
+    partial = p.with_suffix(".tmp")
+    partial.write_text(json.dumps(notes, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(partial, p)
 
 
-def noted_take(song: Song, stage: str) -> Optional[str]:
-    """The take the output of ``stage`` was made from; None when that was not noted."""
-    return _read(song).get(stage, {}).get("take")
+def _state(path: Path) -> tuple | None:
+    """What tells whether a file was written since; None when it is not there."""
+    if not path.exists():
+        return None
+    st = path.stat()
+    return st.st_mtime_ns, st.st_size
 
 
-def outdated(song: Song, stage: str) -> Optional[str]:
-    """Why the output of ``stage`` no longer fits the spec; None if it does, or if nothing was noted."""
-    note, take = _read(song).get(stage, {}), _take(song)
+def note_of(song: Song, stage: str) -> dict:
+    """What is noted about the output of ``stage``; empty when nothing is."""
+    return _read(song).get(stage, {})
+
+
+def noted_take(song: Song, stage: str) -> str | None:
+    """The take the output of ``stage`` was made from; None when that is not known."""
+    return note_of(song, stage).get("take")
+
+
+def _of_another_take(song: Song, note: dict) -> bool:
+    return bool(_take(song) and note.get("take") and note["take"] != _take(song))
+
+
+def outdated(song: Song, stage: str) -> str | None:
+    """Why the output of ``stage`` no longer fits the spec; None if it does, or if that is not known."""
+    note = note_of(song, stage)
     if note.get("redo"):
         return note["redo"]
-    if take and note.get("take") and note["take"] != take:
-        return f"it was made from take {note['take']} and the spec says {take}"
+    if _of_another_take(song, note):
+        return f"it was made from take {note['take']} and the spec says {_take(song)}"
     return None
 
 
-def require_current(song: Song, stages) -> None:
-    """Raise when the output of one of ``stages`` is outdated, naming the first one to run again."""
+def require_current(song: Song, *stages: str) -> None:
+    """Raise when the output of one of ``stages`` is outdated, naming the stage to run again."""
     for stage in stages:
         why = outdated(song, stage)
         if why:
@@ -86,27 +120,50 @@ def is_made(song: Song, stage: str, *, force: bool = False) -> bool:
     if why:
         print(f"{stage}: making it again: {why}", flush=True)
         return False
-    unknown = "" if noted_take(song, stage) else " (its take was not noted; --force makes it again if it is from another one)"
+    unknown = "" if noted_take(song, stage) else f" (its take was not noted; if it is another one: {FROM_THE_START})"
     print(f"{stage}: exists{unknown}", flush=True)
     return True
 
 
 @contextmanager
-def making(song: Song, stage: str) -> Iterator[None]:
-    """Around the work of ``stage``: note its take once done, and mark the outputs that depend on it.
+def making(song: Song, stage: str) -> Iterator[dict]:
+    """Around the work of ``stage`` (one of :data:`CHAIN`): note its take, and mark the outputs that depend on it.
 
-    The marks are written before the work starts, so a run that stops halfway is not taken for done.
-    A stem that was only missing marks nothing: the same take gives the same stem.
+    Notes are written before the work starts, so a run that stops halfway is not taken for done;
+    when it fails without having written its output, they are put back as they were. The mapping
+    given to the ``with`` block is kept in the note; it has ``filling_in`` when the output was only
+    missing, so that what was made from it still holds.
     """
-    at = CHAIN.index(stage)
-    require_current(song, CHAIN[:at])
-    notes = _read(song)
-    if stage != "stem" or output(song, stage).exists():
-        for later in CHAIN[at + 1 :]:
+    require_current(song, *INPUTS[stage])
+    before, was = _read(song), _state(output(song, stage))
+    note = before.get(stage, {})
+    if note.get("redo"):
+        filling_in = bool(note.get("filling_in")) and not _of_another_take(song, note)
+    else:
+        filling_in = was is None and not _of_another_take(song, note)
+
+    unknown = [i for i in INPUTS[stage] if not before.get(i, {}).get("take")]
+    if unknown:
+        names = ", ".join(output(song, i).name for i in unknown)
+        print(f"{stage}: the take of {names} was not noted; if it is another one: {FROM_THE_START}", flush=True)
+    done = {"take": None if unknown else _take(song)}
+    if filling_in:
+        done = {**note, **done, "filling_in": True}
+        done.pop("redo", None)
+
+    notes = {**before, stage: {**note, "take": _take(song), "redo": UNFINISHED, "filling_in": filling_in}}
+    reason = f"`{stage}` was made again"
+    if not filling_in:
+        for later in CHAIN[CHAIN.index(stage) + 1 :]:
             if output(song, later).exists():
-                notes[later] = {**notes.get(later, {}), "redo": f"`{stage}` was made again"}
-    notes[stage] = {"take": _take(song), "redo": UNFINISHED}
+                notes[later] = {"take": before.get(later, {}).get("take"), "redo": reason}
+    elif stage == "timing" and output(song, "cut").exists() and not before.get("cut", {}).get("redo"):
+        notes["cut"] = {**before.get("cut", {}), "redo": f"{reason}, with the uncut length", "filling_in": True}
     _write(song, notes)
-    yield
-    notes[stage] = {"take": _take(song)}
-    _write(song, notes)
+    try:
+        yield done
+    except BaseException:
+        if _state(output(song, stage)) == was:
+            _write(song, before)
+        raise
+    _write(song, {**notes, stage: done})

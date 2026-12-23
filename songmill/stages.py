@@ -14,6 +14,7 @@ concat, offset check), tituli (title page, end card, overlay, still) and yb (You
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -24,7 +25,7 @@ from typing import Callable
 
 from songmill.glosses import caption_sources, gloss_rows, line_glosses, synced_glosses
 from songmill.heavy import DFLT_SLOTS, run_heavy
-from songmill.made import CHAIN, is_made, making, noted_take, require_current
+from songmill.made import is_made, making, note_of, noted_take, require_current
 from songmill.spec import Song
 
 Stage = Callable[..., None]
@@ -172,10 +173,10 @@ def timing(song: Song, *, force: bool = False) -> None:
     from muvid.lyricvid.timed_text import from_word_records
 
     v, st = song.take, song.settings
+    vendor = _json(song.path(f"suno_words_v{v}.json"))
+    dur = _json(song.path("song_meta.json"))[int(v) - 1]["duration"]
+    coarse = from_word_records(vendor["aligned_words"], duration=dur, source="suno-timestamped-lyrics")
     with making(song, "timing"):
-        vendor = _json(song.path(f"suno_words_v{v}.json"))
-        dur = _json(song.path("song_meta.json"))[int(v) - 1]["duration"]
-        coarse = from_word_records(vendor["aligned_words"], duration=dur, source="suno-timestamped-lyrics")
         _write_json(song.path("timing_words.json"), coarse.to_dict())
         cmd = [sys.executable, "-m", "muvid.lyricvid", "glyphs", f"song_v{v}.mp3", "timing_words.json", "timing_final.json",
                "--vocals", "stems/vocals.wav", "--romanize", song.script]
@@ -203,15 +204,15 @@ def cut(song: Song, *, force: bool = False) -> None:
     from mixing.audio.audio_ops import crop_audio, fade_out
 
     st, v = song.settings, song.take
+    y, sr = librosa.load(str(song.path("stems", "vocals.wav")), sr=16000)
+    rms = librosa.feature.rms(y=y, hop_length=1600)[0]
+    voiced = np.where(rms > 0.1 * rms.max())[0]
+    t_end = float(voiced[-1] * 0.1 + 0.2) if voiced.size else len(y) / sr
+    tt = _json(song.path("timing_final.json"))
+    last = max(g["start"] for sec in tt["sections"] for l in sec["lines"] for w in l["words"] for g in w["glyphs"])
+    end = round(max(t_end, last + 0.8) + st.tail_s, 1)
+    end = min(end, _json(song.path("song_meta.json"))[int(v) - 1]["duration"])
     with making(song, "cut"):
-        y, sr = librosa.load(str(song.path("stems", "vocals.wav")), sr=16000)
-        rms = librosa.feature.rms(y=y, hop_length=1600)[0]
-        voiced = np.where(rms > 0.1 * rms.max())[0]
-        t_end = float(voiced[-1] * 0.1 + 0.2) if voiced.size else len(y) / sr
-        tt = _json(song.path("timing_final.json"))
-        last = max(g["start"] for sec in tt["sections"] for l in sec["lines"] for w in l["words"] for g in w["glyphs"])
-        end = round(max(t_end, last + 0.8) + st.tail_s, 1)
-        end = min(end, _json(song.path("song_meta.json"))[int(v) - 1]["duration"])
         raw = crop_audio(str(song.path(f"song_v{v}.mp3")), 0, end, output=str(song.path("song_cut_raw.mp3")))
         fade_out(str(raw), st.fade_s, output=str(song.path("song_cut.mp3")))
         crop_audio(str(song.path("stems", "vocals.wav")), 0, end, output=str(song.path("vocals_cut.wav")))
@@ -282,7 +283,10 @@ def render(song: Song, *, force: bool = False) -> None:
     out = song.path("render", "lyrics.mp4")
     if is_made(song, "render", force=force):
         return
-    with making(song, "render"):
+    mosaic = song.path("render", MOSAIC)
+    with making(song, "render") as note:
+        if mosaic.exists() and not note.get("filling_in"):
+            note["earlier_mosaic"] = _digest(mosaic)
         song.path("render").mkdir(exist_ok=True)
         _write_json(song.path("treatment.json"), treatment(song))
         env = dict(os.environ)
@@ -383,13 +387,25 @@ def _head_pad(song: Song) -> float:
     return round(max(st.pad_s, st.title_s + st.title_clear_s - first), 2)
 
 
+#: A consumer's own version of the render, used in its place when it is there.
+MOSAIC = "lyrics_mosaic.mp4"
+
+
+def _digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _rendered(song: Song) -> Path:
-    """The render to put the title on: a consumer's ``lyrics_mosaic.mp4`` when there is one."""
-    plain, mosaic = song.path("render", "lyrics.mp4"), song.path("render", "lyrics_mosaic.mp4")
+    """The render to put the title on."""
+    mosaic = song.path("render", MOSAIC)
     if not mosaic.exists():
-        return plain
-    if plain.exists() and noted_take(song, "render") and mosaic.stat().st_mtime < plain.stat().st_mtime:
-        raise ValueError(f"{mosaic} is older than {plain.name}, so it shows an earlier render: make it again, or move it away")
+        return song.path("render", "lyrics.mp4")
+    if note_of(song, "render").get("earlier_mosaic") == _digest(mosaic):
+        raise ValueError(f"{mosaic} was made from an earlier render: make it again, or move it away")
     return mosaic
 
 
@@ -445,11 +461,15 @@ def publish(song: Song, *, force: bool = False) -> None:
     yt = dict(s.get("youtube") or {})
     privacy = yt.get("privacy_status", "unlisted")
     res_file = song.path("final", f"publish_result_{privacy}.json")
-    require_current(song, CHAIN)
+    require_current(song, "assemble")
     res = _json(res_file) if res_file.exists() and not force else {}
-    if res.get("video_id") and res.get("take") and res["take"] != noted_take(song, "assemble"):
-        raise ValueError(f"{res.get('url') or res['video_id']} was made from take {res['take']} and the video here from "
-                         f"another one; --force uploads it as a new video")
+    online, here = res.get("take"), noted_take(song, "assemble")
+    if res.get("video_id") and online != here:
+        url = res.get("url") or res["video_id"]
+        if online and here:
+            raise ValueError(f"{url} was made from take {online} and the video here from take {here}; "
+                             "`publish --force` uploads it as a new video")
+        _say(f"publish: {url} stays as it is: whether it and the video here are from the same take was not noted")
     save = lambda: _write_json(res_file, res)
     if not res.get("video_id"):
         desc = s["yt_description"]
