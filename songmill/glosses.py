@@ -9,8 +9,9 @@ lyric's lines), so glosses are resolved against the timing's lines, not the lyri
   into known units by spaces is segmented greedily, longest unit first (a transcript that
   lists Chinese one character at a time still finds 打羽毛球).
 
-A sung line no source covers is an error naming every such line: a caption track or an
-on-screen row with silent holes is a plausible artifact nobody re-checks.
+A sung line no source covers is an error naming every such line, and so is a line without
+a row that the screen or a caption track asks for: silent holes there make a plausible
+artifact nobody re-checks. To leave a row out on purpose, write it as an empty string.
 """
 
 from __future__ import annotations
@@ -47,35 +48,66 @@ def segment(text: str, units: Iterable[str]) -> Optional[list[str]]:
     return out
 
 
-def line_glosses(lines: Iterable[str], spec: Mapping) -> dict[str, dict[str, str]]:
+def gloss_rows(spec: Mapping) -> set[str]:
+    """Every row name the spec's glosses use, in any line or unit.
+
+    >>> sorted(gloss_rows({"glosses": {"a": {"fr": "x"}}, "unit_glosses": {"b": {"en": "y"}}}))
+    ['en', 'fr']
+    """
+    return {r for kind in ("glosses", "unit_glosses") for g in (spec.get(kind) or {}).values() for r in g or {}}
+
+
+def line_glosses(lines: Iterable[str], spec: Mapping, *, rows: Iterable[str] = ()) -> dict[str, dict[str, str]]:
     """``{sung line: {row: text}}`` for every line, from the spec's per-line or per-unit glosses.
+
+    ``rows`` are the rows somebody will show: a line without one of them is an error. A line made
+    of units has a row only when every one of its units has it (``""`` counts, and adds nothing),
+    so a row never comes out with a unit silently dropped.
 
     >>> spec = {"unit_glosses": {"跑步": {"fr": "courir"}, "游泳": {"fr": "nager"}}}
     >>> line_glosses(["跑步 游泳"], spec)
     {'跑步 游泳': {'fr': 'courir · nager'}}
+    >>> line_glosses(["跑步 游泳"], {"unit_glosses": {"跑步": {"fr": "courir"}, "游泳": {}}}, rows=["fr"])
+    Traceback (most recent call last):
+    ...
+    ValueError: no 'fr' gloss for 1 sung line(s): 跑步 游泳 (游泳); write "" to leave one out on purpose
     """
+    rows = list(rows)
     per_line = {_key(k): v for k, v in (spec.get("glosses") or {}).items()}
     per_unit = {_key(k): v for k, v in (spec.get("unit_glosses") or {}).items()}
-    out, missing = {}, []
+    out, missing, lacking = {}, [], {r: [] for r in rows}
     for line in lines:
         if _key(line) in per_line:
-            out[line] = dict(per_line[_key(line)])
-            continue
-        units = segment(line, per_unit) if per_unit else None
-        if not units:
-            missing.append(line)
-            continue
-        rows = {}
-        for r in {r for u in units for r in per_unit[u]}:
-            rows[r] = JOIN.join(per_unit[u][r] for u in units if per_unit[u].get(r))
-        out[line] = rows
+            units, given = None, [per_line[_key(line)]]
+        else:
+            units = segment(line, per_unit) if per_unit else None
+            if not units:
+                missing.append(line)
+                continue
+            given = [per_unit[u] for u in units]
+        texts = {}
+        for r in dict.fromkeys(r for g in given for r in g):
+            if all(g.get(r) is not None for g in given):
+                texts[r] = JOIN.join(g[r] for g in given if g[r])
+        out[line] = texts
+        for r in rows:
+            if r not in texts:
+                without = [u for u in dict.fromkeys(units or ()) if per_unit[u].get(r) is None]
+                lacking[r].append(f"{line} ({', '.join(without)})" if without else line)
     if missing:
         raise ValueError(f"no gloss for {len(missing)} sung line(s): {missing}")
+    holes = {r: list(dict.fromkeys(ls)) for r, ls in lacking.items() if ls}
+    if holes:
+        said = "; ".join(f"no {r!r} gloss for {len(ls)} sung line(s): {', '.join(ls)}" for r, ls in holes.items())
+        raise ValueError(f'{said}; write "" to leave one out on purpose')
     return out
 
 
 def caption_sources(captions: Mapping, glosses: Mapping[str, Mapping[str, str]]) -> dict:
     """muvid's caption map, with gloss row names resolved to ``{line: caption}`` mappings.
+
+    A line without the row is left out of the mapping, not mapped to ``""``: muvid reads ``""`` as
+    "no caption here, on purpose" and refuses a line the mapping does not cover.
 
     >>> caption_sources({"fr": "fr", "ja-Latn": "hepburn"}, {"跑步": {"fr": "courir"}})
     {'fr': {'跑步': 'courir'}, 'ja-Latn': 'hepburn'}
@@ -84,7 +116,7 @@ def caption_sources(captions: Mapping, glosses: Mapping[str, Mapping[str, str]])
     out = {}
     for lang, src in captions.items():
         if isinstance(src, str) and src in rows:
-            out[lang] = {line: g.get(src, "") for line, g in glosses.items()}
+            out[lang] = {line: g[src] for line, g in glosses.items() if g.get(src) is not None}
         else:
             out[lang] = src
     return out
@@ -154,9 +186,9 @@ def row_segments(chunks: list[str], text: str, *, syllabic: bool = False) -> lis
     return out
 
 
-def synced_glosses(lines: Iterable[str], spec: Mapping, *, syllabic_rows: Iterable[str] = SYLLABIC_ROWS) -> dict:
+def synced_glosses(lines: Iterable[str], spec: Mapping, *, rows: Iterable[str] = (), syllabic_rows: Iterable[str] = SYLLABIC_ROWS) -> dict:
     """``{sung line: {row: [[text, n], ...]}}``: :func:`line_glosses` cut into segments that light
-    with the characters they gloss (muvid ``glyph_pages`` with ``gloss_sync``).
+    with the characters they gloss (muvid ``glyph_pages`` with ``gloss_sync``). ``rows`` must be there, as in it.
 
     >>> spec = {"unit_glosses": {"跑步": {"pinyin": "pǎobù", "fr": "courir"}, "游泳": {"pinyin": "yóuyǒng", "fr": "nager"}}}
     >>> synced_glosses(["跑步游泳"], spec)["跑步游泳"]["fr"]
@@ -166,7 +198,7 @@ def synced_glosses(lines: Iterable[str], spec: Mapping, *, syllabic_rows: Iterab
     per_line = {_key(k) for k in (spec.get("glosses") or {})}
     per_unit = {_key(k) for k in (spec.get("unit_glosses") or {})}
     out = {}
-    for line, rows in line_glosses(list(lines), spec).items():
+    for line, texts in line_glosses(list(lines), spec, rows=rows).items():
         chunks = line.split() if _key(line) in per_line else (segment(line, per_unit) or [line])
-        out[line] = {r: row_segments(chunks, t, syllabic=r in syllabic_rows) for r, t in rows.items()}
+        out[line] = {r: row_segments(chunks, t, syllabic=r in syllabic_rows) if t else "" for r, t in texts.items()}
     return out

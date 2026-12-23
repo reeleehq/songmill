@@ -35,7 +35,7 @@ The keys each stage reads are listed in `songmill.spec`. Production settings tha
 
 The heavy stages (`stem`, `timing`) run at low priority on every platform, under a memory cap (`memory_cap`), and at most `heavy_slots` (2) at once on the machine; a third waits.
 
-Glosses come per sung line (`glosses`) or per sung unit (`unit_glosses`, joined over a line's units); they are resolved against the lines the singer actually sang, and a sung line with no gloss is an error, not a silent hole in the captions.
+Glosses come per sung line (`glosses`) or per sung unit (`unit_glosses`, joined over a line's units); they are resolved against the lines the singer actually sang, and a sung line with no gloss, or without a row that `video.rows` or `captions` asks for, is an error, not a silent hole in the captions. To leave a row out on purpose, write it as an empty string.
 
 ## Notes
 
