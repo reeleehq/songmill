@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from songmill.glosses import caption_sources, line_glosses, synced_glosses
+from songmill.glosses import caption_sources, gloss_rows, line_glosses, synced_glosses
 from songmill.heavy import DFLT_SLOTS, run_heavy
 from songmill.spec import Song
 
@@ -225,7 +225,7 @@ def treatment(song: Song) -> dict:
     if rows:
         # rows lit with the characters as they are sung; video.gloss_sync: false keeps them still
         sync = v.get("gloss_sync", True)
-        params["glosses"] = (synced_glosses if sync else line_glosses)(_timed_lines(song), s)
+        params["glosses"] = (synced_glosses if sync else line_glosses)(_timed_lines(song), s, rows=rows)
         params["gloss_rows"] = list(rows)
         params["gloss_sync"] = bool(sync)
     return {
@@ -399,7 +399,8 @@ def assemble(song: Song, *, force: bool = False) -> None:
     if caps:
         lines = _timed_lines(song)
         needs_glosses = any(isinstance(v, str) and v not in ("hepburn", "original") for v in caps.values())
-        sources = caption_sources(caps, line_glosses(lines, s)) if needs_glosses else dict(caps)
+        asked = sorted({v for v in caps.values() if isinstance(v, str)} & gloss_rows(s))
+        sources = caption_sources(caps, line_glosses(lines, s, rows=asked)) if needs_glosses else dict(caps)
         files = {}
         for lang, src in sources.items():
             if isinstance(src, dict):
