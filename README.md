@@ -10,7 +10,7 @@ python -m songmill path/to/song stem timing cut render cards assemble
 python -m songmill path/to/song publish
 ```
 
-Each song is a folder holding `spec.json` (every decision about the song) and `lyrics.md` (the lyric in Suno's `[Section]` format). The stages read the spec, write their outputs into the folder, and skip what already exists, so a run can stop anywhere and resume. Nothing about one song lives in code.
+Each song is a folder holding `spec.json` (every decision about the song) and `lyrics.md` (the lyric in Suno's `[Section]` format). The stages read the spec, write their outputs into the folder, and skip what already exists, so a run can stop anywhere and resume. When `take` changes, or a stage is made again, the stages after it make their outputs again too (`made_from.json` notes what each was made from); an output with no note, from before they were kept, stays until `--force`. Nothing about one song lives in code.
 
 ## Stages
 
