@@ -14,7 +14,6 @@ concat, offset check), tituli (title page, end card, overlay, still) and yb (You
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import subprocess
@@ -25,7 +24,7 @@ from typing import Callable
 
 from songmill.glosses import caption_sources, gloss_rows, line_glosses, synced_glosses
 from songmill.heavy import DFLT_SLOTS, run_heavy
-from songmill.made import is_made, making, note_of, noted_take, require_current
+from songmill.made import file_state, is_made, making, note_of, noted_take, require_current
 from songmill.spec import Song
 
 Stage = Callable[..., None]
@@ -159,7 +158,7 @@ def stem(song: Song, *, force: bool = False) -> None:
     code = ("import shutil;from muvid.lyricvid.glyph_align import vocal_stem;"
             f"p=vocal_stem('song_v{v}.mp3', out_dir='stems', allow_download={st.allow_download!r});"
             "import os;os.path.samefile(p, 'stems/vocals.wav') or shutil.copyfile(p, 'stems/vocals.wav');print(p)")
-    with making(song, "stem"):
+    with making(song, "stem", force=force):
         _run([sys.executable, "-c", code], cwd=song.dir, log=song.path("demucs.log"), capped=st.memory_cap,
              slots=st.heavy_slots)
     _say("stem:", out)
@@ -176,7 +175,7 @@ def timing(song: Song, *, force: bool = False) -> None:
     vendor = _json(song.path(f"suno_words_v{v}.json"))
     dur = _json(song.path("song_meta.json"))[int(v) - 1]["duration"]
     coarse = from_word_records(vendor["aligned_words"], duration=dur, source="suno-timestamped-lyrics")
-    with making(song, "timing"):
+    with making(song, "timing", force=force):
         _write_json(song.path("timing_words.json"), coarse.to_dict())
         cmd = [sys.executable, "-m", "muvid.lyricvid", "glyphs", f"song_v{v}.mp3", "timing_words.json", "timing_final.json",
                "--vocals", "stems/vocals.wav", "--romanize", song.script]
@@ -212,7 +211,7 @@ def cut(song: Song, *, force: bool = False) -> None:
     last = max(g["start"] for sec in tt["sections"] for l in sec["lines"] for w in l["words"] for g in w["glyphs"])
     end = round(max(t_end, last + 0.8) + st.tail_s, 1)
     end = min(end, _json(song.path("song_meta.json"))[int(v) - 1]["duration"])
-    with making(song, "cut"):
+    with making(song, "cut", force=force):
         raw = crop_audio(str(song.path(f"song_v{v}.mp3")), 0, end, output=str(song.path("song_cut_raw.mp3")))
         fade_out(str(raw), st.fade_s, output=str(song.path("song_cut.mp3")))
         crop_audio(str(song.path("stems", "vocals.wav")), 0, end, output=str(song.path("vocals_cut.wav")))
@@ -284,9 +283,9 @@ def render(song: Song, *, force: bool = False) -> None:
     if is_made(song, "render", force=force):
         return
     mosaic = song.path("render", MOSAIC)
-    with making(song, "render") as note:
+    with making(song, "render", force=force) as note:
         if mosaic.exists() and not note.get("filling_in"):
-            note["earlier_mosaic"] = _digest(mosaic)
+            note["earlier_mosaic"] = file_state(mosaic)
         song.path("render").mkdir(exist_ok=True)
         _write_json(song.path("treatment.json"), treatment(song))
         env = dict(os.environ)
@@ -391,20 +390,12 @@ def _head_pad(song: Song) -> float:
 MOSAIC = "lyrics_mosaic.mp4"
 
 
-def _digest(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as f:
-        while chunk := f.read(1 << 20):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _rendered(song: Song) -> Path:
     """The render to put the title on."""
     mosaic = song.path("render", MOSAIC)
     if not mosaic.exists():
         return song.path("render", "lyrics.mp4")
-    if note_of(song, "render").get("earlier_mosaic") == _digest(mosaic):
+    if note_of(song, "render").get("earlier_mosaic") == file_state(mosaic):
         raise ValueError(f"{mosaic} was made from an earlier render: make it again, or move it away")
     return mosaic
 
@@ -420,7 +411,7 @@ def assemble(song: Song, *, force: bool = False) -> None:
     pad = _head_pad(song)
     if not is_made(song, "assemble", force=force):
         src = _rendered(song)
-        with making(song, "assemble"):
+        with making(song, "assemble", force=force):
             overlay(str(src), [TimedOverlay(None, 0, st.title_s, image=str(song.path("final", "title.png")), fade_in=0, fade_out=0.25)],
                     str(song.path("render", "with_title.mp4")), pad_start=pad)
             parts = [str(song.path("render", "with_title.mp4"))]

@@ -332,3 +332,39 @@ def test_a_mosaic_of_the_other_take_is_refused_when_the_render_is_gone(folder):
     drop(folder, "render/lyrics.mp4")
     with pytest.raises(ValueError, match="earlier render"):
         folder.run()
+
+
+def test_a_mosaic_left_from_the_other_take_is_refused_in_a_folder_without_notes(folder):
+    folder.run()
+    folder.forget()
+    (folder.path / "render/lyrics_mosaic.mp4").write_text("take1 mosaic")
+    drop(folder, "render/lyrics.mp4")
+    folder.choose("2")
+    folder.run("stem", force=True)
+    with pytest.raises(ValueError, match="earlier render"):
+        folder.run()
+
+
+def test_a_mosaic_made_again_with_the_same_content_is_accepted(folder):
+    import os
+
+    folder.run()
+    mosaic = folder.path / "render/lyrics_mosaic.mp4"
+    mosaic.write_text("take1 mosaic")
+    folder.run("render", force=True)
+    os.utime(mosaic, (4e9, 4e9))
+    assert folder.run() == ["assemble"]
+
+
+def test_a_forced_stage_is_followed_even_if_its_output_was_missing(folder):
+    folder.run()
+    drop(folder, "song_cut.mp3")
+    assert folder.run("cut", force=True) == ["cut"]
+    assert folder.run() == ["render", "assemble"]
+
+
+def test_notes_that_are_no_object_are_named(folder):
+    folder.run()
+    (folder.path / NOTE).write_text("[]")
+    with pytest.raises(ValueError, match=f"{NOTE} cannot be read"):
+        folder.run()

@@ -6,7 +6,7 @@ to the outputs it was made from. ``made_from.json`` in the song folder notes, pe
 take its output was made from, or why it has to be made again:
 
 - a stage whose output was made from another take makes it again;
-- a stage that makes its output again marks the later outputs that exist, so that they follow;
+- a stage that makes its output again marks all the later ones, so that they follow;
 - a stage that only fills in a missing output marks nothing, since the later outputs already
   belong to it. The one exception: a new ``timing_final.json`` has the uncut length, so ``cut``
   runs again;
@@ -60,7 +60,10 @@ def _read(song: Song) -> dict:
     if not p.exists():
         return {}
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        notes = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(notes, dict):
+            raise ValueError("it holds no JSON object")
+        return notes
     except ValueError as e:
         raise ValueError(f"{p} cannot be read ({e}); move it away to go on without its notes") from e
 
@@ -72,12 +75,12 @@ def _write(song: Song, notes: dict) -> None:
     os.replace(partial, p)
 
 
-def _state(path: Path) -> tuple | None:
+def file_state(path: Path) -> list | None:
     """What tells whether a file was written since; None when it is not there."""
     if not path.exists():
         return None
     st = path.stat()
-    return st.st_mtime_ns, st.st_size
+    return [st.st_mtime_ns, st.st_size]
 
 
 def note_of(song: Song, stage: str) -> dict:
@@ -126,18 +129,20 @@ def is_made(song: Song, stage: str, *, force: bool = False) -> bool:
 
 
 @contextmanager
-def making(song: Song, stage: str) -> Iterator[dict]:
+def making(song: Song, stage: str, *, force: bool = False) -> Iterator[dict]:
     """Around the work of ``stage`` (one of :data:`CHAIN`): note its take, and mark the outputs that depend on it.
 
     Notes are written before the work starts, so a run that stops halfway is not taken for done;
     when it fails without having written its output, they are put back as they were. The mapping
     given to the ``with`` block is kept in the note; it has ``filling_in`` when the output was only
-    missing, so that what was made from it still holds.
+    missing (and not forced), so that what was made from it still holds.
     """
     require_current(song, *INPUTS[stage])
-    before, was = _read(song), _state(output(song, stage))
+    before, was = _read(song), file_state(output(song, stage))
     note = before.get(stage, {})
-    if note.get("redo"):
+    if force:
+        filling_in = False
+    elif note.get("redo"):
         filling_in = bool(note.get("filling_in")) and not _of_another_take(song, note)
     else:
         filling_in = was is None and not _of_another_take(song, note)
@@ -155,15 +160,14 @@ def making(song: Song, stage: str) -> Iterator[dict]:
     reason = f"`{stage}` was made again"
     if not filling_in:
         for later in CHAIN[CHAIN.index(stage) + 1 :]:
-            if output(song, later).exists():
-                notes[later] = {"take": before.get(later, {}).get("take"), "redo": reason}
+            notes[later] = {"take": before.get(later, {}).get("take"), "redo": reason}
     elif stage == "timing" and output(song, "cut").exists() and not before.get("cut", {}).get("redo"):
         notes["cut"] = {**before.get("cut", {}), "redo": f"{reason}, with the uncut length", "filling_in": True}
     _write(song, notes)
     try:
         yield done
     except BaseException:
-        if _state(output(song, stage)) == was:
+        if file_state(output(song, stage)) == was:
             _write(song, before)
         raise
     _write(song, {**notes, stage: done})
