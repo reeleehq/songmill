@@ -83,6 +83,24 @@ def test_a_null_entry_of_a_sung_line_is_a_missing_gloss(spec, said):
         assert made(["a"], spec) == {"a": {}}  # nobody asks for a row
 
 
+@pytest.mark.parametrize("value", [["courir", "vite"], True, 5, {"x": "y"}])
+@pytest.mark.parametrize("line, kind", [("跑步 游泳", "unit_glosses"), ("游泳 跑步", "unit_glosses"), ("跑步", "glosses")])
+def test_a_gloss_that_is_not_a_text_is_refused_by_name(value, line, kind):
+    spec = {kind: {"跑步": {"fr": value}, "游泳": {"fr": "nager"}}}
+    before = json.dumps(spec)
+    for made in (line_glosses, synced_glosses):
+        with pytest.raises(ValueError, match=f"the 'fr' gloss of {line} is not a text"):
+            made([line], spec)
+    assert json.dumps(spec) == before
+
+
+@pytest.mark.parametrize("text", ["courir ·  · chanter", " · nager · chanter", "courir · nager · ", "courir", " · "])
+def test_a_line_with_a_gloss_of_its_own_shows_it_as_it_is_written(text):
+    line = "跑步 游泳 唱歌"
+    segments = synced_glosses([line], {"glosses": {line: {"fr": text}}})[line]["fr"]
+    assert "".join(t for t, _ in segments) == text and sum(n for _, n in segments) == 6
+
+
 def test_every_lacking_row_is_named_at_once():
     with pytest.raises(ValueError, match="no 'en' gloss.*: a; no 'fr' gloss.*: b;"):
         line_glosses(["a", "b"], {"glosses": {"a": {"fr": "x"}, "b": {"en": "y"}}}, rows=["en", "fr"])

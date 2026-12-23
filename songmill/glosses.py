@@ -72,7 +72,10 @@ def line_glosses(lines: Iterable[str], spec: Mapping, *, rows: Iterable[str] = (
     ...
     ValueError: no 'fr' gloss for 1 sung line(s): 跑步 游泳 (游泳); write "" to leave one out on purpose
     """
-    return {line: {r: JOIN.join(filter(None, parts)) for r, parts in texts.items()} for line, (_, texts) in _line_parts(lines, spec, rows=rows).items()}
+    return {
+        line: {r: JOIN.join(filter(None, parts)) for r, parts in texts.items()}
+        for line, (_, texts) in _line_parts(lines, spec, rows=rows).items()
+    }
 
 
 def _line_parts(lines: Iterable[str], spec: Mapping, *, rows: Iterable[str]) -> dict[str, tuple[Optional[list[str]], dict[str, list[str]]]]:
@@ -93,6 +96,8 @@ def _line_parts(lines: Iterable[str], spec: Mapping, *, rows: Iterable[str]) -> 
             given = [per_unit[u] for u in units]
         texts = {}
         for r in dict.fromkeys(r for g in given for r in g):
+            if wrong := [g[r] for g in given if g.get(r) and not isinstance(g[r], str)]:
+                raise ValueError(f"the {r!r} gloss of {line} is not a text: {wrong[0]!r}")
             if all(g.get(r) is not None for g in given):
                 texts[r] = [g[r] for g in given]
         out[line] = units, texts
@@ -170,7 +175,7 @@ def row_segments(chunks: list[str], text: str | list[str], *, syllabic: bool = F
     ``text`` is the row, cut at :data:`JOIN` when that gives one part per sung chunk (a unit, or a
     space-separated part of the line), or the list of those parts. A syllabic row (pinyin) is cut
     further at each word when its syllables match the chunk's characters. What cannot be matched
-    stays whole. An empty part shows nothing: the text before it stays the last one lit.
+    stays whole. An empty part of a list shows nothing: the text before it stays the last one lit.
 
     >>> row_segments(["你好", "你好"], "Nǐ hǎo · Nǐ hǎo", syllabic=True)
     [['Nǐ ', 1], ['hǎo · ', 1], ['Nǐ ', 1], ['hǎo', 1]]
@@ -181,15 +186,19 @@ def row_segments(chunks: list[str], text: str | list[str], *, syllabic: bool = F
     >>> row_segments(["跑步", "游泳", "唱歌"], ["courir", "", "chanter"])
     [['courir · ', 4], ['chanter', 2]]
     """
-    parts = text.split(JOIN) if isinstance(text, str) else list(text)
+    if isinstance(text, str):
+        parts, shown = text.split(JOIN), None
+    else:
+        parts, text = list(text), JOIN.join(filter(None, text))
+        shown = [i for i, part in enumerate(parts) if part]
     if len(parts) != len(chunks):
-        chunks, parts = ["".join(chunks)], [text if isinstance(text, str) else JOIN.join(filter(None, parts))]
+        chunks, parts, shown = ["".join(chunks)], [text], None
+    followed = shown[:-1] if shown is not None else range(len(parts) - 1)  # the parts a separator comes after
     out: list[list] = []
-    for chunk, part in zip(chunks, parts):
+    for i, (chunk, part) in enumerate(zip(chunks, parts)):
         n = _glyphs(chunk)
+        part += JOIN if i in followed else ""
         if part or not out:
-            if part and out and out[-1][0]:
-                out[-1][0] += JOIN
             out.extend((syllabic and _by_syllable(part, n)) or [[part, n]])
         else:
             out[-1][1] += n
@@ -205,10 +214,11 @@ def synced_glosses(lines: Iterable[str], spec: Mapping, *, rows: Iterable[str] =
     [['courir · ', 2], ['nager', 2]]
     """
     syllabic_rows = set(syllabic_rows)
-    return {
-        line: {
-            r: row_segments(units or line.split(), parts if units else parts[0], syllabic=r in syllabic_rows) if any(parts) else ""
-            for r, parts in texts.items()
-        }
-        for line, (units, texts) in _line_parts(lines, spec, rows=rows).items()
-    }
+    out = {}
+    for line, (units, texts) in _line_parts(lines, spec, rows=rows).items():
+        out[line] = {}
+        for r, parts in texts.items():
+            # a unit's text goes with that unit; a line's own gloss is one text, cut where it can be
+            chunks, text = (units, parts) if units else (line.split(), parts[0])
+            out[line][r] = row_segments(chunks, text, syllabic=r in syllabic_rows) if any(parts) else ""
+    return out
