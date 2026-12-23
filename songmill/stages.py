@@ -1,9 +1,11 @@
 """The production stages: each reads the song folder's spec and writes into the folder.
 
 Every stage is ``stage(song: Song, *, force: bool = False)`` and is resumable: a stage whose
-output exists is skipped unless ``force``. Stages that spend money (``song``) persist the
-external id BEFORE they wait, so a crash never pays twice. The heavy ones (``stem``,
-``timing``) run in a child process through :mod:`songmill.heavy` (slots, memory cap, low priority).
+output exists is skipped unless ``force``, or unless the output was made from another take or
+from outputs that have been made again since (:mod:`songmill.made`). Stages that spend money
+(``song``) persist the external id BEFORE they wait, so a crash never pays twice. The heavy
+ones (``stem``, ``timing``) run in a child process through :mod:`songmill.heavy` (slots,
+memory cap, low priority).
 
 Components, never re-implemented here: arioso (Suno, timestamped lyrics), muvid (vocal stem,
 per-glyph timing and its reconcile, the lyric render, caption tracks), mixing (crop, fade,
@@ -22,6 +24,7 @@ from typing import Callable
 
 from songmill.glosses import caption_sources, gloss_rows, line_glosses, synced_glosses
 from songmill.heavy import DFLT_SLOTS, run_heavy
+from songmill.made import file_state, is_made, making, note_of, noted_take, require_current
 from songmill.spec import Song
 
 Stage = Callable[..., None]
@@ -149,38 +152,40 @@ def takes(song: Song, *, force: bool = False) -> None:
 def stem(song: Song, *, force: bool = False) -> None:
     """Demucs vocal stem of the chosen take -> stems/vocals.wav."""
     out = song.path("stems", "vocals.wav")
-    if out.exists() and not force:
-        return _say("stem: exists")
+    if is_made(song, "stem", force=force):
+        return
     v, st = song.take, song.settings
     code = ("import shutil;from muvid.lyricvid.glyph_align import vocal_stem;"
             f"p=vocal_stem('song_v{v}.mp3', out_dir='stems', allow_download={st.allow_download!r});"
             "import os;os.path.samefile(p, 'stems/vocals.wav') or shutil.copyfile(p, 'stems/vocals.wav');print(p)")
-    _run([sys.executable, "-c", code], cwd=song.dir, log=song.path("demucs.log"), capped=st.memory_cap,
-         slots=st.heavy_slots)
+    with making(song, "stem", force=force):
+        _run([sys.executable, "-c", code], cwd=song.dir, log=song.path("demucs.log"), capped=st.memory_cap,
+             slots=st.heavy_slots)
     _say("stem:", out)
 
 
 def timing(song: Song, *, force: bool = False) -> None:
     """Suno's word times -> muvid per-glyph timing, reconciled against the stem -> timing_final.json."""
     out = song.path("timing_final.json")
-    if out.exists() and not force:
-        return _say("timing: exists")
+    if is_made(song, "timing", force=force):
+        return
     from muvid.lyricvid.timed_text import from_word_records
 
     v, st = song.take, song.settings
     vendor = _json(song.path(f"suno_words_v{v}.json"))
     dur = _json(song.path("song_meta.json"))[int(v) - 1]["duration"]
     coarse = from_word_records(vendor["aligned_words"], duration=dur, source="suno-timestamped-lyrics")
-    _write_json(song.path("timing_words.json"), coarse.to_dict())
-    cmd = [sys.executable, "-m", "muvid.lyricvid", "glyphs", f"song_v{v}.mp3", "timing_words.json", "timing_final.json",
-           "--vocals", "stems/vocals.wav", "--romanize", song.script]
-    if st.allow_download:
-        cmd.append("--allow-download")
-    if st.repair_spills:
-        cmd.append("--repair-spills")
-    if song.spec.get("timing_overrides") is not None:
-        cmd += ["--timing-overrides", "spec.json"]
-    _run(cmd, cwd=song.dir, log=song.path("timing_report.json"), capped=st.memory_cap, slots=st.heavy_slots)
+    with making(song, "timing", force=force):
+        _write_json(song.path("timing_words.json"), coarse.to_dict())
+        cmd = [sys.executable, "-m", "muvid.lyricvid", "glyphs", f"song_v{v}.mp3", "timing_words.json", "timing_final.json",
+               "--vocals", "stems/vocals.wav", "--romanize", song.script]
+        if st.allow_download:
+            cmd.append("--allow-download")
+        if st.repair_spills:
+            cmd.append("--repair-spills")
+        if song.spec.get("timing_overrides") is not None:
+            cmd += ["--timing-overrides", "spec.json"]
+        _run(cmd, cwd=song.dir, log=song.path("timing_report.json"), capped=st.memory_cap, slots=st.heavy_slots)
     t = _json(out)
     gl = [g for sec in t["sections"] for l in sec["lines"] for w in l["words"] for g in w["glyphs"]]
     _say(f"timing: {sum(g.get('measured', False) for g in gl)}/{len(gl)} glyphs measured; report timing_report.json")
@@ -191,8 +196,8 @@ def timing(song: Song, *, force: bool = False) -> None:
 
 def cut(song: Song, *, force: bool = False) -> None:
     """Trim the mix and the stem a little after the last vocal, with a fade -> song_cut.mp3."""
-    if song.path("song_cut.mp3").exists() and not force:
-        return _say("cut: exists")
+    if is_made(song, "cut", force=force):
+        return
     import librosa
     import numpy as np
     from mixing.audio.audio_ops import crop_audio, fade_out
@@ -206,12 +211,13 @@ def cut(song: Song, *, force: bool = False) -> None:
     last = max(g["start"] for sec in tt["sections"] for l in sec["lines"] for w in l["words"] for g in w["glyphs"])
     end = round(max(t_end, last + 0.8) + st.tail_s, 1)
     end = min(end, _json(song.path("song_meta.json"))[int(v) - 1]["duration"])
-    raw = crop_audio(str(song.path(f"song_v{v}.mp3")), 0, end, output=str(song.path("song_cut_raw.mp3")))
-    fade_out(str(raw), st.fade_s, output=str(song.path("song_cut.mp3")))
-    crop_audio(str(song.path("stems", "vocals.wav")), 0, end, output=str(song.path("vocals_cut.wav")))
-    Path(raw).unlink()
-    tt["duration"] = end
-    _write_json(song.path("timing_final.json"), tt)
+    with making(song, "cut", force=force):
+        raw = crop_audio(str(song.path(f"song_v{v}.mp3")), 0, end, output=str(song.path("song_cut_raw.mp3")))
+        fade_out(str(raw), st.fade_s, output=str(song.path("song_cut.mp3")))
+        crop_audio(str(song.path("stems", "vocals.wav")), 0, end, output=str(song.path("vocals_cut.wav")))
+        Path(raw).unlink()
+        tt["duration"] = end
+        _write_json(song.path("timing_final.json"), tt)
     _say(f"cut: vocals end {t_end:.1f} s, last glyph {last:.1f} s -> cut at {end} s ({st.fade_s} s fade)")
 
 
@@ -274,16 +280,20 @@ def libass_ffmpeg_dir(preferred: str = "") -> str:
 def render(song: Song, *, force: bool = False) -> None:
     """muvid glyph_pages render of the cut song -> render/lyrics.mp4."""
     out = song.path("render", "lyrics.mp4")
-    if out.exists() and not force:
-        return _say("render: exists")
-    song.path("render").mkdir(exist_ok=True)
-    _write_json(song.path("treatment.json"), treatment(song))
-    env = dict(os.environ)
-    ff = libass_ffmpeg_dir(song.settings.ffmpeg_dir)
-    if ff:
-        env["PATH"] = ff + os.pathsep + env.get("PATH", "")
-    _run([sys.executable, "-m", "muvid.lyricvid", "render", "song_cut.mp3", out, "--timed-text", "timing_final.json",
-          "--treatment", "treatment.json"], cwd=song.dir, log=song.path("render", "render_result.json"), env=env)
+    if is_made(song, "render", force=force):
+        return
+    mosaic = song.path("render", MOSAIC)
+    with making(song, "render", force=force) as note:
+        if mosaic.exists() and not note.get("filling_in"):
+            note["earlier_mosaic"] = file_state(mosaic)
+        song.path("render").mkdir(exist_ok=True)
+        _write_json(song.path("treatment.json"), treatment(song))
+        env = dict(os.environ)
+        ff = libass_ffmpeg_dir(song.settings.ffmpeg_dir)
+        if ff:
+            env["PATH"] = ff + os.pathsep + env.get("PATH", "")
+        _run([sys.executable, "-m", "muvid.lyricvid", "render", "song_cut.mp3", out, "--timed-text", "timing_final.json",
+              "--treatment", "treatment.json"], cwd=song.dir, log=song.path("render", "render_result.json"), env=env)
     res = _json(song.path("render", "render_result.json"))
     _say("render:", {k: res["meta"].get(k) for k in ("font", "n_cues", "verify_failures", "timing_measured")})
 
@@ -376,6 +386,20 @@ def _head_pad(song: Song) -> float:
     return round(max(st.pad_s, st.title_s + st.title_clear_s - first), 2)
 
 
+#: A consumer's own version of the render, used in its place when it is there.
+MOSAIC = "lyrics_mosaic.mp4"
+
+
+def _rendered(song: Song) -> Path:
+    """The render to put the title on."""
+    mosaic = song.path("render", MOSAIC)
+    if not mosaic.exists():
+        return song.path("render", "lyrics.mp4")
+    if note_of(song, "render").get("earlier_mosaic") == file_state(mosaic):
+        raise ValueError(f"{mosaic} was made from an earlier render: make it again, or move it away")
+    return mosaic
+
+
 def assemble(song: Song, *, force: bool = False) -> None:
     """Title over a padded intro, then the end card -> final/<video_file>; caption tracks -> final/song.<lang>.srt."""
     from mixing.video.video_concat import concatenate_videos
@@ -385,16 +409,16 @@ def assemble(song: Song, *, force: bool = False) -> None:
     st, s = song.settings, song.spec
     out = song.path("final", s["video_file"])
     pad = _head_pad(song)
-    if not out.exists() or force:
-        src = song.path("render", "lyrics_mosaic.mp4")
-        src = src if src.exists() else song.path("render", "lyrics.mp4")
-        overlay(str(src), [TimedOverlay(None, 0, st.title_s, image=str(song.path("final", "title.png")), fade_in=0, fade_out=0.25)],
-                str(song.path("render", "with_title.mp4")), pad_start=pad)
-        parts = [str(song.path("render", "with_title.mp4"))]
-        if song.path("final", "endcard.png").exists():
-            still(str(song.path("final", "endcard.png")), str(song.path("render", "endcard.mp4")), duration=st.endcard_s, fade_out=0)
-            parts.append(str(song.path("render", "endcard.mp4")))
-        concatenate_videos(parts, normalize_dimensions=False, output=str(out))
+    if not is_made(song, "assemble", force=force):
+        src = _rendered(song)
+        with making(song, "assemble", force=force):
+            overlay(str(src), [TimedOverlay(None, 0, st.title_s, image=str(song.path("final", "title.png")), fade_in=0, fade_out=0.25)],
+                    str(song.path("render", "with_title.mp4")), pad_start=pad)
+            parts = [str(song.path("render", "with_title.mp4"))]
+            if song.path("final", "endcard.png").exists():
+                still(str(song.path("final", "endcard.png")), str(song.path("render", "endcard.mp4")), duration=st.endcard_s, fade_out=0)
+                parts.append(str(song.path("render", "endcard.mp4")))
+            concatenate_videos(parts, normalize_dimensions=False, output=str(out))
     caps = s.get("captions") or {}
     if caps:
         lines = _timed_lines(song)
@@ -428,7 +452,15 @@ def publish(song: Song, *, force: bool = False) -> None:
     yt = dict(s.get("youtube") or {})
     privacy = yt.get("privacy_status", "unlisted")
     res_file = song.path("final", f"publish_result_{privacy}.json")
+    require_current(song, "assemble")
     res = _json(res_file) if res_file.exists() and not force else {}
+    online, here = res.get("take"), noted_take(song, "assemble")
+    if res.get("video_id") and online != here:
+        url = res.get("url") or res["video_id"]
+        if online and here:
+            raise ValueError(f"{url} was made from take {online} and the video here from take {here}; "
+                             "`publish --force` uploads it as a new video")
+        _say(f"publish: {url} stays as it is: whether it and the video here are from the same take was not noted")
     save = lambda: _write_json(res_file, res)
     if not res.get("video_id"):
         desc = s["yt_description"]
@@ -440,6 +472,7 @@ def publish(song: Song, *, force: bool = False) -> None:
                              contains_synthetic_media=bool(yt.get("contains_synthetic_media", False)))
         res = publish_video(str(song.path("final", s["video_file"])), meta, privacy_status=privacy, playlist=None,
                             captions=None, thumbnail=None, progress=False)
+        res["take"] = noted_take(song, "assemble")
         save()
     vid = res["video_id"]
     names = yt.get("caption_names") or {}
