@@ -54,7 +54,7 @@ def gloss_rows(spec: Mapping) -> set[str]:
     >>> sorted(gloss_rows({"glosses": {"a": {"fr": "x"}}, "unit_glosses": {"b": {"en": "y"}}}))
     ['en', 'fr']
     """
-    return {r for kind in ("glosses", "unit_glosses") for g in (spec.get(kind) or {}).values() for r in g}
+    return {r for kind in ("glosses", "unit_glosses") for g in (spec.get(kind) or {}).values() for r in g or {}}
 
 
 def line_glosses(lines: Iterable[str], spec: Mapping, *, rows: Iterable[str] = ()) -> dict[str, dict[str, str]]:
@@ -96,11 +96,10 @@ def line_glosses(lines: Iterable[str], spec: Mapping, *, rows: Iterable[str] = (
                 lacking[r].append(f"{line} ({', '.join(without)})" if without else line)
     if missing:
         raise ValueError(f"no gloss for {len(missing)} sung line(s): {missing}")
-    for r, ls in lacking.items():
-        if ls:
-            ls = list(dict.fromkeys(ls))
-            raise ValueError(f"no {r!r} gloss for {len(ls)} sung line(s): {'; '.join(ls)}; "
-                             'write "" to leave one out on purpose')
+    holes = {r: list(dict.fromkeys(ls)) for r, ls in lacking.items() if ls}
+    if holes:
+        said = "; ".join(f"no {r!r} gloss for {len(ls)} sung line(s): {', '.join(ls)}" for r, ls in holes.items())
+        raise ValueError(f'{said}; write "" to leave one out on purpose')
     return out
 
 
@@ -201,5 +200,5 @@ def synced_glosses(lines: Iterable[str], spec: Mapping, *, rows: Iterable[str] =
     out = {}
     for line, texts in line_glosses(list(lines), spec, rows=rows).items():
         chunks = line.split() if _key(line) in per_line else (segment(line, per_unit) or [line])
-        out[line] = {r: row_segments(chunks, t, syllabic=r in syllabic_rows) for r, t in texts.items()}
+        out[line] = {r: row_segments(chunks, t, syllabic=r in syllabic_rows) if t else "" for r, t in texts.items()}
     return out

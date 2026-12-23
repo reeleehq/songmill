@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from songmill import Song, stages, treatment
-from songmill.glosses import caption_sources, line_glosses
+from songmill.glosses import caption_sources, gloss_rows, line_glosses, synced_glosses
 
 UNITS = {"跑步": {"pinyin": "pǎobù", "fr": "courir"}, "游泳": {"pinyin": "yóuyǒng"}}
 
@@ -39,6 +39,22 @@ def test_an_empty_string_leaves_a_row_out_on_purpose():
     assert line_glosses(["跑步 游泳", "游泳"], {"unit_glosses": units}, rows=["fr"]) == {
         "跑步 游泳": {"fr": "courir"}, "游泳": {"fr": ""}}
     assert caption_sources({"fr": "fr"}, {"a": {"fr": "x"}, "b": {"fr": ""}}) == {"fr": {"a": "x", "b": ""}}
+
+
+def test_an_empty_row_is_left_out_of_a_synced_screen_too():
+    # muvid drops a row whose value is empty; a segment of no text would keep its height
+    units = {"跑步": {"fr": "courir"}, "游泳": {"fr": ""}}
+    assert synced_glosses(["跑步", "游泳"], {"unit_glosses": units}, rows=["fr"]) == {
+        "跑步": {"fr": [["courir", 2]]}, "游泳": {"fr": ""}}
+
+
+def test_every_lacking_row_is_named_at_once():
+    with pytest.raises(ValueError, match="no 'en' gloss.*: a; no 'fr' gloss.*: b;"):
+        line_glosses(["a", "b"], {"glosses": {"a": {"fr": "x"}, "b": {"en": "y"}}}, rows=["en", "fr"])
+
+
+def test_a_null_entry_for_something_never_sung_is_ignored():
+    assert gloss_rows({"unit_glosses": {"x": None, "y": {"fr": "z"}}}) == {"fr"}
 
 
 def test_caption_sources_leaves_an_uncovered_line_for_muvid_to_refuse():
